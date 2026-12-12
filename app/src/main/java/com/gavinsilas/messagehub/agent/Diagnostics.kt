@@ -44,6 +44,9 @@ class Diagnostics private constructor(context: Context) :
             preferences.edit { putString("installation_id", id) }
         }
     }
+    var testStart: Long
+        get() = preferences.getLong("test_start", 0)
+        set(value) { preferences.edit { putLong("test_start", value) } }
     var recording: Boolean
         get() = preferences.getBoolean("recording", false)
         set(value) { preferences.edit { putBoolean("recording", value) } }

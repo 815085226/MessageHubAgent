@@ -99,6 +99,10 @@ class MainActivity : ComponentActivity() {
         }
         val scope = rememberCoroutineScope()
         var sending by remember { mutableStateOf(false) }
+        var testStart by remember { mutableLongStateOf(db.testStart) }
+        var preparing by remember { mutableStateOf(false) }
+        var preview by remember { mutableStateOf<TestRound?>(null) }
+        var testReceipt by rememberSaveable { mutableStateOf("") }
         var receipt by rememberSaveable { mutableStateOf("") }
         val revision by db.revision.collectAsState()
         val connected by db.listening.collectAsState()
@@ -146,6 +150,13 @@ class MainActivity : ComponentActivity() {
                 } else emptyList()
             }
             errors = issues
+            if (preparing) {
+                val latest = withContext(Dispatchers.IO) { db.events() }
+                val end = System.currentTimeMillis()
+                preview = TestRound(testStart, end, sims, testSamples(latest + history, testStart, end),
+                    checks.copy(listener = notificationAccess && connected, readOk = issues.isEmpty()))
+                preparing = false
+            }
             busy = false
         }
         LaunchedEffect(revision) {
@@ -227,6 +238,36 @@ class MainActivity : ComponentActivity() {
                                     checking = false
                                 }
                             }) { Text(if (checking) "检查中…" else "重新检查") }
+                        }
+                    }
+                    if (BuildConfig.REPORT_TOKEN.isNotEmpty()) item {
+                        Panel {
+                            Heading("SMS / RCS 原始测试")
+                            Hint("仅在授权测试机使用。按样本时间筛选本轮短信、彩信和 Google 信息，确认后发送号码、正文、诊断字段和可读缩略图。")
+                            if (testStart == 0L) {
+                                Button(enabled = !sending && !busy, onClick = {
+                                    db.recording = true
+                                    active = true
+                                    testStart = System.currentTimeMillis()
+                                    db.testStart = testStart
+                                    testReceipt = ""
+                                }) { Text(if (active) "开始本轮" else "开启记录并开始本轮") }
+                            } else {
+                                Hint("本轮开始于 ${testTime(testStart)}。预览会自动刷新收件箱。")
+                                if (!active) Hint("实时记录已关闭，可能漏掉广播和通知。")
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Button(enabled = !preparing && !busy && !checking && !sending, onClick = {
+                                        preparing = true
+                                        refresh++
+                                    }) { Text(if (preparing) "正在读取…" else "预览本轮报告") }
+                                    TextButton(enabled = !preparing, onClick = {
+                                        db.testStart = 0
+                                        testStart = 0
+                                    }) { Text("取消本轮") }
+                                }
+                            }
+                            Hint("结束或取消本轮后，顶部记录开关保持原状态。")
+                            if (testReceipt.isNotEmpty()) Text(testReceipt, color = Accent)
                         }
                     }
                     items(errors) { Text(it, color = Color(0xFFAA4026)) }
@@ -324,6 +365,14 @@ class MainActivity : ComponentActivity() {
                 2 -> Feed(events.filterNot { it.kind == "SMS 广播" }, emptyList(), sims, true, active) { refresh++ }
             }
         }
+        preview?.let { round ->
+            TestPreview(round, db.installationId, onClose = { preview = null }) { id, count ->
+                testReceipt = "原始报告 #$id · 已发送 $count 条样本"
+                db.testStart = 0
+                testStart = 0
+                preview = null
+            }
+        }
         if (confirmClear) AlertDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("清空诊断记录？") },
@@ -410,7 +459,7 @@ private fun Feed(events: List<Sample>, history: List<Sample>, sims: List<Sim>, n
 }
 
 @Composable
-private fun SampleCard(sample: Sample, sims: List<Sim>) {
+internal fun SampleCard(sample: Sample, sims: List<Sim>) {
     var expanded by remember(sample) { mutableStateOf(false) }
     val time = remember(sample.time) {
         SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date(sample.time))

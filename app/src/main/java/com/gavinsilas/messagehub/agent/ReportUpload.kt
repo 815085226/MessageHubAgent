@@ -48,7 +48,11 @@ fun checkServer(): Probe {
     }
 }
 
-fun sendReport(payload: String): Long = post(ENDPOINT, payload) { status, connection ->
+fun sendReport(payload: String): Long = upload(ENDPOINT, payload)
+
+fun sendTestReport(payload: String): Long = upload("$ENDPOINT?raw=true", payload)
+
+private fun upload(url: String, payload: String): Long = post(url, payload) { status, connection ->
     if (status != 200) throw IOException("HTTP $status")
     val response = connection.readJson()
     if (!response.getBoolean("ok")) throw IOException()
