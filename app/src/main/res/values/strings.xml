@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Message Hub Agent</string>
+    <string name="device_model">设备型号　%1$s</string>
+    <string name="android_version">Android %1$s · API %2$d</string>
+</resources>
