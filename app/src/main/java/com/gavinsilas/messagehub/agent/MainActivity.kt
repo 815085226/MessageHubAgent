@@ -34,7 +34,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONException
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -77,6 +79,9 @@ class MainActivity : ComponentActivity() {
         var confirmClear by remember { mutableStateOf(false) }
         var destination by remember { mutableStateOf<Uri?>(null) }
         var busy by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+        var sending by remember { mutableStateOf(false) }
+        var receipt by rememberSaveable { mutableStateOf("") }
         val revision by db.revision.collectAsState()
         val connected by db.listening.collectAsState()
         val permissions = remember(refresh) {
@@ -135,7 +140,7 @@ class MainActivity : ComponentActivity() {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Message Hub Agent", Modifier.weight(1f), color = Color.White,
                         fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                    Text("v0.1.0", color = Mint, fontSize = 13.sp)
+                    Text("v${BuildConfig.VERSION_NAME}", color = Mint, fontSize = 13.sp)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(if (active) "正在记录 · 本机保存" else "开始记录短信广播和通知",
@@ -192,7 +197,31 @@ class MainActivity : ComponentActivity() {
                             Heading("本机记录 · ${events.size} / 200")
                             Hint("保留最近 200 条广播和通知快照，含可读取的图片缩略图。短信和 MMS 收件箱单独读取。")
                             Hint("报告含时间、来源、长度和本次导出的标识代号，排除号码、正文、标题和图片。")
-                            Button(enabled = !busy && destination == null, onClick = {
+                            if (BuildConfig.REPORT_TOKEN.isNotEmpty()) {
+                                Hint("发送至 $REPORT_HOST · 附带安装编号 ${db.installationId.take(12)}")
+                                Button(enabled = !sending && !busy, onClick = {
+                                    sending = true
+                                    receipt = ""
+                                    val samples = events + history
+                                    val cards = sims
+                                    scope.launch {
+                                        try {
+                                            val id = withContext(Dispatchers.IO) {
+                                                sendReport(report(cards, samples, Build.VERSION.SDK_INT, db.installationId))
+                                            }
+                                            receipt = "已发送 ${samples.size} 条样本 · 报告 #$id"
+                                        } catch (e: IOException) {
+                                            receipt = "发送失败，请重试 · " + (e.message?.takeIf { it.startsWith("HTTP ") } ?: "网络异常")
+                                        } catch (_: JSONException) {
+                                            receipt = "未收到有效报告编号，请重试"
+                                        } finally {
+                                            sending = false
+                                        }
+                                    }
+                                }) { Text(if (sending) "发送中…" else "发送脱敏报告（${events.size + history.size} 条）") }
+                                if (receipt.isNotEmpty()) Hint(receipt)
+                            }
+                            OutlinedButton(enabled = !busy && destination == null, onClick = {
                                 save.launch("MessageHub-${System.currentTimeMillis()}.json")
                             }) { Text("导出脱敏报告") }
                             TextButton(enabled = events.isNotEmpty(), onClick = { confirmClear = true }) {

@@ -15,6 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.Executors
 
 data class Sim(val id: Int, val slot: Int, val carrier: String, val number: String)
@@ -38,6 +39,11 @@ class Diagnostics private constructor(context: Context) :
     val revision = MutableStateFlow(0)
     val listening = MutableStateFlow(false)
     private val preferences = context.getSharedPreferences("diagnostics", Context.MODE_PRIVATE)
+    val installationId: String by lazy {
+        preferences.getString("installation_id", null) ?: UUID.randomUUID().toString().replace("-", "").also { id ->
+            preferences.edit { putString("installation_id", id) }
+        }
+    }
     var recording: Boolean
         get() = preferences.getBoolean("recording", false)
         set(value) { preferences.edit { putBoolean("recording", value) } }
@@ -132,10 +138,10 @@ fun Context.preview(uri: Uri): ByteArray? {
 }
 
 // Aliases only correlate samples inside this export. No source strings or image data leave the device.
-fun report(sims: List<Sim>, samples: List<Sample>, api: Int): String {
+fun report(sims: List<Sim>, samples: List<Sample>, api: Int, deviceId: String? = null): String {
     val aliases = mutableMapOf<Pair<String, String>, Int>()
     fun alias(key: String, value: String) = aliases.getOrPut(key to value) { aliases.size + 1 }
-    val result = JSONObject().put("version", "0.1.0").put("api", api)
+    val result = JSONObject().put("version", BuildConfig.VERSION_NAME).put("api", api)
     result.put("sims", JSONArray(sims.map { sim ->
         JSONObject().put("slotIndex", sim.slot).put("subscriptionAlias", alias("sub", sim.id.toString()))
             .put("hasNumber", sim.number.isNotBlank())
@@ -156,5 +162,6 @@ fun report(sims: List<Sim>, samples: List<Sample>, api: Int): String {
         }
         row.put("aliases", identifiers)
     }))
+    if (deviceId != null) return result.put("deviceId", deviceId).toString()
     return result.toString(2)
 }

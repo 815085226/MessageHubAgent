@@ -1,10 +1,10 @@
-# Message Hub Agent 0.1.0
+# Message Hub Agent 0.1.1
 
-[下载真机测试包 MessageHub-Agent-v0.1.0.apk](downloads/MessageHub-Agent-v0.1.0.apk?raw=true)
+[下载真机测试包 MessageHub-Agent-v0.1.1.apk](https://github.com/815085226/MessageHubAgent/releases/download/v0.1.1/MessageHub-Agent-v0.1.1.apk)
 
-SHA-256 `a46006dda62f4892bef8f71ab87d1fb1c3a31c34d6b0b80b88b142e95070c622`
+SHA-256 `94104997837ba45403924f8e183f71f31b30f14a281e127232e70689a070883f`
 
-Android 8.0 及以上的本地诊断应用。使用测试手机对比 SMS 广播、系统 SMS/MMS 收件箱与应用通知。应用没有网络权限。
+Android 8.0 及以上的本地诊断应用。使用测试手机对比 SMS 广播、系统 SMS/MMS 收件箱与应用通知。发布包已内置 HTTPS 地址和报告专用 Token。安装后可在「设备」页点「发送脱敏报告」，无需填写服务器配置。仅在点击时发送。
 
 ## 真机测试
 
@@ -14,13 +14,15 @@ Android 8.0 及以上的本地诊断应用。使用测试手机对比 SMS 广播
 4. 用原消息应用核实垃圾箱，将结果和时间记下。短信页显示最近 60 条 SMS 和 15 条 MMS 收件箱记录，历史行的 SIM 仅表示当前匹配。无通知不能证明进入垃圾箱。
 5. 向同一 WhatsApp 中的两个账号依次发测试消息，再让同一联系人向两个账号发送相同文字，切换前台账号重复一次。记录顺序、时间，在「应用通知」展开对比 channel、shortcut、conversation、group 等字段。单个通知标识不足以证明账号归属。
 6. 分别接收 Google 信息个人图片、商业卡片和 WhatsApp 图片。检查 MIME、图片数量和可读缩略图。通知更新会产生多条快照。Google 信息也接收 SMS，通知来源不能确定协议。通知没有提供媒体时本版无法还原图片。
-7. 关闭记录，刷新收件箱后点「导出脱敏报告」。同一份 JSON 内可比较标识代号，跨报告代号不可比。报告保留时间、类型、统计及代号，排除正文、号码、标题、文件内容及原始通知标识。
+7. 关闭记录，刷新收件箱后点「发送脱敏报告」，按返回的报告编号到[测试报告](https://sms-admin.gavinsilas.top/diagnostics)核对。也可选择「导出脱敏报告」保存本地 JSON。同一份 JSON 内可比较标识代号，跨报告代号不可比。报告保留时间、类型、统计及代号，排除正文、号码、标题、文件内容及原始通知标识。
+
+发送的报告还包括随机安装编号，可对照手机和后台的前 12 位。清除应用数据或重新安装会重新生成。相同安装编号和内容重复发送返回原报告编号。默认 Token 由测试机共享，可从 APK 提取，仅用于提交报告。请仅分发给授权测试人员。
 
 开关只控制后续广播和通知的记录。应用私有目录保留最近 200 条快照及其可读缩略图。清空记录只删除这些快照，历史收件箱按权限从系统查询。系统服务未连接、应用被强制停止或消息应用未发通知时可能漏采。
 
 ## 本地构建
 
-使用 JDK 21、Android SDK Platform 36 和 Build Tools 36.0.0。设置 ANDROID_HOME 或在本机 local.properties 中指定 sdk.dir。
+本版使用 OpenJDK 25、Android SDK Platform 36 和 Build Tools 36.0.0。设置 ANDROID_HOME 或在本机 local.properties 中指定 sdk.dir。若需启用发送，在本机 `local.properties` 加入 `reportToken` 属性（64 位小写十六进制字符串）。服务器的 `SMSHUB_REPORT_TOKEN_SHA256` 使用该字符串的 SHA-256 十六进制摘要。未配置时本地构建只提供导出。切勿将 `local.properties` 提交到仓库。
 
 ```sh
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
@@ -31,5 +33,5 @@ Android 8.0 及以上的本地诊断应用。使用测试手机对比 SMS 广播
 ## 后续路线
 
 - v0.2 在完全托管测试机上验证 Google Messages 官方归档及商业 RCS 卡片。
-- v0.5 根据实测字段对接独立的 sms-hub 服务端。
+- v0.5 根据实测字段完善多设备报告分析。
 - v1.0 小批量多机验证后部署。

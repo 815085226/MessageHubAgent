@@ -5,6 +5,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReportTest {
+    @Test fun onlyUploadsIncludeTheInstallationId() {
+        val event = Sample("SMS 广播", 123L, "sender", "sensitive", image = byteArrayOf(1, 2))
+        val id = "1234567890abcdef".repeat(2)
+        val local = JSONObject(report(emptyList(), listOf(event), 36))
+        val upload = JSONObject(report(emptyList(), listOf(event), 36, id))
+        assertFalse(local.has("deviceId"))
+        assertEquals(id, upload.remove("deviceId"))
+        assertEquals(local.toString(), upload.toString())
+        assertFalse(upload.toString().contains("sensitive"))
+        assertEquals(BuildConfig.VERSION_NAME, upload.getString("version"))
+    }
+
     @Test fun identifiersMatchOnlyByAliasAndPrivateValuesStayLocal() {
         val sims = listOf(Sim(780011, 0, "CarrierPrivate", "+628000000001"))
         val fields = mapOf("channel" to "chat-private", "key" to "sensitive-key",
