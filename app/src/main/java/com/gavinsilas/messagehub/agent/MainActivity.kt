@@ -1,8 +1,12 @@
 package com.gavinsilas.messagehub.agent
 
 import android.Manifest.permission.*
+import android.app.NotificationManager
+import android.content.ComponentName
 import androidx.core.app.NotificationManagerCompat
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.os.PowerManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
@@ -67,6 +71,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun openSettings(action: String) {
+        val intent = Intent(action)
+        if (action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS) intent.data = "package:$packageName".toUri()
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "请在系统设置中手动检查此项", Toast.LENGTH_LONG).show()
+        }
+    }
+
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun Dashboard() {
@@ -78,7 +92,11 @@ class MainActivity : ComponentActivity() {
         var errors by remember { mutableStateOf(emptyList<String>()) }
         var confirmClear by remember { mutableStateOf(false) }
         var destination by remember { mutableStateOf<Uri?>(null) }
-        var busy by remember { mutableStateOf(false) }
+        var busy by remember { mutableStateOf(true) }
+        var checking by remember { mutableStateOf(false) }
+        var probe by remember {
+            mutableStateOf(if (BuildConfig.REPORT_TOKEN.isEmpty()) Probe.UNCONFIGURED else Probe.UNCHECKED)
+        }
         val scope = rememberCoroutineScope()
         var sending by remember { mutableStateOf(false) }
         var receipt by rememberSaveable { mutableStateOf("") }
@@ -88,8 +106,24 @@ class MainActivity : ComponentActivity() {
             setOf(READ_PHONE_STATE, READ_PHONE_NUMBERS, READ_SMS, RECEIVE_SMS).filter { allowed(it) }
         }
         val notificationAccess = remember(refresh) {
-            packageName in NotificationManagerCompat.getEnabledListenerPackages(this)
+            if (Build.VERSION.SDK_INT >= 27) {
+                getSystemService(NotificationManager::class.java)?.isNotificationListenerAccessGranted(
+                    ComponentName(this, MessageListener::class.java)
+                ) == true
+            } else packageName in NotificationManagerCompat.getEnabledListenerPackages(this)
         }
+        val batteryExempt = remember(refresh) {
+            getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) == true
+        }
+        val messages = remember(refresh) { hasEnabledApp("com.google.android.apps.messaging") }
+        val whatsapp = remember(refresh) { hasEnabledApp("com.whatsapp") }
+        val checks = SelfCheck(
+            phoneState = READ_PHONE_STATE in permissions, phoneNumbers = READ_PHONE_NUMBERS in permissions,
+            readSms = READ_SMS in permissions, receiveSms = RECEIVE_SMS in permissions,
+            notifications = notificationAccess, listener = notificationAccess && connected,
+            recording = active, batteryExempt = batteryExempt, googleMessages = messages,
+            whatsapp = whatsapp, readOk = errors.isEmpty(), probe = probe
+        )
         val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             refresh++
         }
@@ -123,7 +157,7 @@ class MainActivity : ComponentActivity() {
             val message = try {
                 withContext(Dispatchers.IO) {
                     val stream = contentResolver.openOutputStream(uri) ?: throw IOException()
-                    stream.bufferedWriter().use { it.write(report(sims, samples, Build.VERSION.SDK_INT)) }
+                    stream.bufferedWriter().use { it.write(report(sims, samples, Build.VERSION.SDK_INT, selfCheck = checks)) }
                 }
                 "已导出 ${samples.size} 条诊断样本"
             } catch (_: IOException) {
@@ -161,45 +195,101 @@ class MainActivity : ComponentActivity() {
                 0 -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     item {
                         Panel {
-                            Heading(Build.MANUFACTURER + " · " + Build.MODEL)
-                            Hint("Android ${Build.VERSION.RELEASE}  /  API ${Build.VERSION.SDK_INT}")
-                            sims.forEach { sim ->
-                                HorizontalDivider()
-                                Heading("SIM ${sim.slot + 1}   ${sim.carrier}")
-                                Text("SubId ${sim.id}    " + sim.number.ifBlank { "系统未提供号码" })
+                            val status = if (busy) "读取中…" else checks.status(sims)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Heading("设备自检")
+                                Spacer(Modifier.weight(1f))
+                                Text("采集 · $status", color = when (status) {
+                                    "已就绪" -> Accent
+                                    "未就绪" -> Color(0xFFAA4026)
+                                    else -> Muted
+                                }, fontWeight = FontWeight.Bold)
                             }
-                            if (sims.isEmpty()) Hint(if (allowed(READ_PHONE_STATE)) "未读到活动订阅" else "授权后查看活动 SIM 卡")
-                            TextButton(onClick = { refresh++ }) { Text("刷新设备和收件箱") }
+                            Hint("安装编号 ${db.installationId.take(12)} · 诊断权限 ${checks.granted}/5")
+                            LinearProgressIndicator(progress = { checks.granted / 5f }, modifier = Modifier.fillMaxWidth())
+                            CheckRow("诊断记录", active, "已开启", "已关闭 · 使用顶部开关")
+                            CheckRow("通知监听", checks.listener, "已连接",
+                                if (notificationAccess) "已授权 · 等待连接" else "未授权")
+                            HorizontalDivider()
+                            val netColor = when {
+                                checking || probe == Probe.UNCHECKED -> Muted
+                                probe == Probe.OK -> Accent
+                                else -> Color(0xFFAA4026)
+                            }
+                            Text(if (checking) "正在验证服务器和 Token…"
+                                else "上次检查 · 服务器 ${probe.server} · Token ${probe.token}", color = netColor)
+                            Hint("重新检查会刷新本机数据并验证 $REPORT_HOST，不发送报告。")
+                            OutlinedButton(enabled = !busy && !checking && !sending, onClick = {
+                                refresh++
+                                checking = true
+                                scope.launch {
+                                    probe = withContext(Dispatchers.IO) { checkServer() }
+                                    checking = false
+                                }
+                            }) { Text(if (checking) "检查中…" else "重新检查") }
+                        }
+                    }
+                    items(errors) { Text(it, color = Color(0xFFAA4026)) }
+                    item {
+                        Panel {
+                            Heading("诊断权限 · ${checks.granted}/5")
+                            Permission("卡槽与订阅", checks.phoneState) { request.launch(arrayOf(READ_PHONE_STATE)) }
+                            Permission("本机号码 · 建议", checks.phoneNumbers) { request.launch(arrayOf(READ_PHONE_NUMBERS)) }
+                            Permission("读取短信", checks.readSms) { request.launch(arrayOf(READ_SMS)) }
+                            Permission("接收短信", checks.receiveSms) { request.launch(arrayOf(RECEIVE_SMS)) }
+                            Permission("通知使用权", checks.notifications) {
+                                openSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                            }
+                            if (notificationAccess && !connected) {
+                                TextButton(onClick = { openSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) }) {
+                                    Text("检查通知使用权设置")
+                                }
+                            }
+                            Hint("若系统未弹出授权窗口，请到应用设置检查。通知使用权只用于 Google 信息和 WhatsApp 系列通知。")
+                            TextButton(onClick = { openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS) }) {
+                                Text("打开应用设置")
+                            }
                         }
                     }
                     item {
                         Panel {
-                            Heading("诊断权限")
-                            Permission("卡槽与订阅", READ_PHONE_STATE in permissions) {
-                                request.launch(arrayOf(READ_PHONE_STATE))
+                            Heading(Build.MANUFACTURER + " · " + Build.MODEL)
+                            Hint("Android ${Build.VERSION.RELEASE}  /  API ${Build.VERSION.SDK_INT}")
+                            CheckRow("活动 SIM", sims.size >= 2, "${sims.size} 张",
+                                when {
+                                    busy -> "读取中…"
+                                    !checks.phoneState -> "卡槽权限未开"
+                                    sims.isEmpty() -> "未读到活动订阅"
+                                    else -> "1 张 · 请核实双卡"
+                                })
+                            sims.forEach { sim ->
+                                HorizontalDivider()
+                                Heading("SIM ${sim.slot + 1}   ${sim.carrier}")
+                                Text("SubId ${sim.id}    " + sim.number.ifBlank {
+                                    if (checks.phoneNumbers) "系统未提供号码" else "号码未授权"
+                                })
                             }
-                            Permission("本机号码", READ_PHONE_NUMBERS in permissions) {
-                                request.launch(arrayOf(READ_PHONE_NUMBERS))
+                            TextButton(onClick = { refresh++ }) { Text("刷新设备和收件箱") }
+                            HorizontalDivider()
+                            CheckRow("Google 信息", messages, "已安装", "未检测到或未启用")
+                            CheckRow("WhatsApp", whatsapp, "已安装", "未检测到或未启用")
+                            CheckRow("电池优化 · 建议", batteryExempt, "已豁免", "未豁免")
+                            if (!batteryExempt) {
+                                TextButton(onClick = { openSettings(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) }) {
+                                    Text("打开电池优化设置")
+                                }
                             }
-                            Permission("收件箱", READ_SMS in permissions) { request.launch(arrayOf(READ_SMS)) }
-                            Permission("实时短信", RECEIVE_SMS in permissions) { request.launch(arrayOf(RECEIVE_SMS)) }
-                            Permission("通知使用权", notificationAccess, if (connected) "已连接" else "已授权 · 等待连接") {
-                                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                            }
-                            Hint("仅记录 Google 信息和 WhatsApp 系列通知。部分机型会限制侧载应用的短信或通知权限。")
-                            TextButton(onClick = {
-                                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
-                            }) { Text("打开应用设置") }
+                            Hint("请在系统及原应用中核实厂商自启动、RCS 状态和两个 WhatsApp 账号，再用测试消息验证。")
                         }
                     }
                     item {
                         Panel {
                             Heading("本机记录 · ${events.size} / 200")
                             Hint("保留最近 200 条广播和通知快照，含可读取的图片缩略图。短信和 MMS 收件箱单独读取。")
-                            Hint("报告含时间、来源、长度和本次导出的标识代号，排除号码、正文、标题和图片。")
+                            Hint("报告含自检结果、时间、来源、长度和本次报告的标识代号，排除号码、正文、标题、Token 和图片。")
                             if (BuildConfig.REPORT_TOKEN.isNotEmpty()) {
                                 Hint("发送至 $REPORT_HOST · 附带安装编号 ${db.installationId.take(12)}")
-                                Button(enabled = !sending && !busy, onClick = {
+                                Button(enabled = !sending && !checking && !busy, onClick = {
                                     sending = true
                                     receipt = ""
                                     val samples = events + history
@@ -207,7 +297,7 @@ class MainActivity : ComponentActivity() {
                                     scope.launch {
                                         try {
                                             val id = withContext(Dispatchers.IO) {
-                                                sendReport(report(cards, samples, Build.VERSION.SDK_INT, db.installationId))
+                                                sendReport(report(cards, samples, Build.VERSION.SDK_INT, db.installationId, checks))
                                             }
                                             receipt = "已发送 ${samples.size} 条样本 · 报告 #$id"
                                         } catch (e: IOException) {
@@ -221,7 +311,7 @@ class MainActivity : ComponentActivity() {
                                 }) { Text(if (sending) "发送中…" else "发送脱敏报告（${events.size + history.size} 条）") }
                                 if (receipt.isNotEmpty()) Hint(receipt)
                             }
-                            OutlinedButton(enabled = !busy && destination == null, onClick = {
+                            OutlinedButton(enabled = !busy && !checking && destination == null, onClick = {
                                 save.launch("MessageHub-${System.currentTimeMillis()}.json")
                             }) { Text("导出脱敏报告") }
                             TextButton(enabled = events.isNotEmpty(), onClick = { confirmClear = true }) {
@@ -229,7 +319,6 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    items(errors) { Text(it, color = Color.Red) }
                 }
                 1 -> Feed(events.filter { it.kind == "SMS 广播" }, history, sims, false, active) { refresh++ }
                 2 -> Feed(events.filterNot { it.kind == "SMS 广播" }, emptyList(), sims, true, active) { refresh++ }
@@ -264,10 +353,19 @@ private fun Hint(label: String) {
 }
 
 @Composable
-private fun Permission(label: String, granted: Boolean, state: String = "已授权", open: () -> Unit) {
+private fun CheckRow(label: String, ok: Boolean, yes: String, no: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f))
+        Text(if (ok) yes else no, color = if (ok) Accent else Color(0xFF99520A))
+    }
+}
+
+@Composable
+private fun Permission(label: String, granted: Boolean, open: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
-        TextButton(onClick = open) { Text(if (granted) state else "去授权") }
+        if (granted) Text("已授权", color = Accent, modifier = Modifier.padding(vertical = 6.dp))
+        else TextButton(onClick = open) { Text("未授权 · 去授权", color = Color(0xFFAA4026)) }
     }
 }
 

@@ -5,6 +5,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReportTest {
+    @Test fun statusUsesActualReadinessAndKeepsPrivateDataLocal() {
+        val check = SelfCheck(true, true, true, true, true, true, true, true, true, true, true, Probe.OK)
+        val cards = listOf(Sim(875600, 0, "private", "hiddenA"), Sim(875601, 1, "private", "hiddenB"))
+        assertEquals("已就绪", check.status(cards))
+        assertEquals("未就绪", check.copy(listener = false).status(cards))
+        assertEquals("未就绪", check.copy(receiveSms = false).status(cards))
+        assertEquals("未就绪", check.copy(recording = false).status(cards))
+        assertEquals("未就绪", check.status(emptyList()))
+        assertEquals("待核实", check.status(cards.take(1)))
+        assertEquals("待核实", check.status(cards.map { it.copy(number = "") }))
+        assertEquals("待核实", check.copy(batteryExempt = false).status(cards))
+        assertEquals(4, check.copy(phoneNumbers = false).granted)
+        val local = JSONObject(report(cards, emptyList(), 36, selfCheck = check))
+        val upload = JSONObject(report(cards, emptyList(), 36, "a".repeat(32), check))
+        assertFalse(local.has("deviceId"))
+        assertEquals(local.getJSONObject("selfCheck").toString(), upload.getJSONObject("selfCheck").toString())
+        assertEquals("ok", upload.getJSONObject("selfCheck").getString("probe"))
+        assertFalse(upload.toString().contains("hidden"))
+        assertFalse(upload.toString().contains("private"))
+        assertFalse(upload.toString().contains("875600"))
+    }
+
     @Test fun onlyUploadsIncludeTheInstallationId() {
         val event = Sample("SMS 广播", 123L, "sender", "sensitive", image = byteArrayOf(1, 2))
         val id = "1234567890abcdef".repeat(2)

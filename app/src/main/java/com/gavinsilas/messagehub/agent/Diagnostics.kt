@@ -138,7 +138,8 @@ fun Context.preview(uri: Uri): ByteArray? {
 }
 
 // Aliases only correlate samples inside this export. No source strings or image data leave the device.
-fun report(sims: List<Sim>, samples: List<Sample>, api: Int, deviceId: String? = null): String {
+fun report(sims: List<Sim>, samples: List<Sample>, api: Int, deviceId: String? = null,
+           selfCheck: SelfCheck? = null): String {
     val aliases = mutableMapOf<Pair<String, String>, Int>()
     fun alias(key: String, value: String) = aliases.getOrPut(key to value) { aliases.size + 1 }
     val result = JSONObject().put("version", BuildConfig.VERSION_NAME).put("api", api)
@@ -162,6 +163,7 @@ fun report(sims: List<Sim>, samples: List<Sample>, api: Int, deviceId: String? =
         }
         row.put("aliases", identifiers)
     }))
+    selfCheck?.let { result.put("selfCheck", it.json()) }
     if (deviceId != null) return result.put("deviceId", deviceId).toString()
     return result.toString(2)
 }
