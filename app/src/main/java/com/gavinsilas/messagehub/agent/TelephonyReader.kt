@@ -1,0 +1,101 @@
+package com.gavinsilas.messagehub.agent
+
+import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.ContentUris
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.core.net.toUri
+import android.os.Build
+import android.provider.Telephony
+import android.telephony.SubscriptionManager
+
+@Suppress("MissingPermission", "DEPRECATION")
+fun Context.readSims(): List<Sim> {
+    if (!allowed(Manifest.permission.READ_PHONE_STATE)) return emptyList()
+    val manager = getSystemService(SubscriptionManager::class.java) ?: return emptyList()
+    return manager.activeSubscriptionInfoList.orEmpty().map { info ->
+        val number = if (!allowed(Manifest.permission.READ_PHONE_NUMBERS)) ""
+        else if (Build.VERSION.SDK_INT >= 33) manager.getPhoneNumber(info.subscriptionId)
+        else info.number.orEmpty()
+        Sim(info.subscriptionId, info.simSlotIndex, info.carrierName?.toString().orEmpty(), number)
+    }
+}
+
+class SmsReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
+        val db = Diagnostics.get(context)
+        if (!db.recording) return
+        val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent)
+        val first = parts.firstOrNull() ?: return
+        val received = System.currentTimeMillis()
+        val sub = intent.getIntExtra("android.telephony.extra.SUBSCRIPTION_INDEX",
+            intent.getIntExtra("subscription", -1)).takeIf { it >= 0 }
+        val slot = intent.getIntExtra("android.telephony.extra.SLOT_INDEX", intent.getIntExtra("slot", -1))
+        val pending = goAsync()
+        db.capture(done = { pending.finish() }) {
+            val fields = buildMap {
+                if (slot >= 0) put("slotIndex", slot.toString())
+                put("parts", parts.size.toString())
+                put("smsTimestamp", first.timestampMillis.toString())
+            }
+            Sample("SMS 广播", received, first.originatingAddress.orEmpty(),
+                parts.joinToString("") { it.messageBody.orEmpty() }, sub, fields)
+        }
+    }
+}
+
+fun Context.readSms(): List<Sample> = buildList {
+    contentResolver.query(Telephony.Sms.Inbox.CONTENT_URI,
+        arrayOf("_id", "date", "address", "body", "sub_id"), null, null, "date DESC, _id DESC")
+        ?.use { rows ->
+            while (size < 60 && rows.moveToNext()) {
+                add(Sample("SMS 收件箱", rows.getLong(1), rows.getString(2).orEmpty(),
+                    rows.getString(3).orEmpty(), rows.getString(4)?.toIntOrNull()?.takeIf { it >= 0 },
+                    mapOf("id" to rows.getString(0))))
+            }
+        }
+}
+
+fun Context.readMms(): List<Sample> = buildList {
+    contentResolver.query(Telephony.Mms.Inbox.CONTENT_URI,
+        arrayOf("_id", "date", "sub", "sub_id"), null, null, "date DESC, _id DESC")?.use { rows ->
+        while (size < 15 && rows.moveToNext()) {
+            val id = rows.getLong(0)
+            val base = ContentUris.withAppendedId(Telephony.Mms.CONTENT_URI, id)
+            val sender = contentResolver.query(Uri.withAppendedPath(base, "addr"),
+                arrayOf("address"), "type=137", null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+            val text = mutableListOf<String>()
+            rows.getString(2)?.takeIf { it.isNotBlank() }?.let(text::add)
+            val media = mutableListOf<String>()
+            var image: ByteArray? = null
+            contentResolver.query(Uri.withAppendedPath(base, "part"),
+                arrayOf("_id", "ct", "text"), null, null, null)?.use { parts ->
+                while (parts.moveToNext()) {
+                    val type = parts.getString(1).orEmpty()
+                    when (type) {
+                        "application/smil" -> continue
+                        "text/plain" -> parts.getString(2)?.let(text::add)
+                        else -> {
+                            media.add(type)
+                            if (image == null && type.startsWith("image/")) {
+                                image = preview("content://mms/part/${parts.getLong(0)}".toUri())
+                            }
+                        }
+                    }
+                }
+            }
+            val fields = buildMap {
+                put("id", id.toString())
+                put("mediaCount", media.size.toString())
+                if (media.isNotEmpty()) put("MIME", media.joinToString())
+            }
+            add(Sample("MMS 收件箱", rows.getLong(1) * 1000, sender.orEmpty(), text.joinToString("\n"),
+                rows.getString(3)?.toIntOrNull()?.takeIf { it >= 0 }, fields, image))
+        }
+    }
+}

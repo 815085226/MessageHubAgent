@@ -1,37 +1,318 @@
 package com.gavinsilas.messagehub.agent
 
+import android.Manifest.permission.*
+import androidx.core.app.NotificationManagerCompat
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.widget.Toast
+import androidx.core.net.toUri
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val Ink = Color(0xFF123B41)
+private val Mint = Color(0xFF90F2CD)
+private val Muted = Color(0xFF52696C)
+private val Paper = Color(0xFFF2F6F5)
+private val Accent = Color(0xFF006958)
 
 class MainActivity : ComponentActivity() {
+    private var refresh by mutableIntStateOf(0)
+    private val db by lazy { Diagnostics.get(this) }
+
+    override fun onResume() {
+        super.onResume()
+        refresh++
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    Column(
-                        modifier = Modifier.safeDrawingPadding().padding(24.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium)
-                        Text(stringResource(R.string.device_model, Build.MODEL))
-                        Text(stringResource(R.string.android_version, Build.VERSION.RELEASE, Build.VERSION.SDK_INT))
-                    }
+            MaterialTheme(colorScheme = lightColorScheme(primary = Accent, surface = Color.White,
+                onSurface = Ink, secondaryContainer = Color(0xFFCAF3E4))) {
+                Dashboard()
+            }
+        }
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun Dashboard() {
+        var tab by rememberSaveable { mutableIntStateOf(0) }
+        var active by remember { mutableStateOf(db.recording) }
+        var sims by remember { mutableStateOf(emptyList<Sim>()) }
+        var history by remember { mutableStateOf(emptyList<Sample>()) }
+        var events by remember { mutableStateOf(emptyList<Sample>()) }
+        var errors by remember { mutableStateOf(emptyList<String>()) }
+        var confirmClear by remember { mutableStateOf(false) }
+        var destination by remember { mutableStateOf<Uri?>(null) }
+        var busy by remember { mutableStateOf(false) }
+        val revision by db.revision.collectAsState()
+        val connected by db.listening.collectAsState()
+        val permissions = remember(refresh) {
+            setOf(READ_PHONE_STATE, READ_PHONE_NUMBERS, READ_SMS, RECEIVE_SMS).filter { allowed(it) }
+        }
+        val notificationAccess = remember(refresh) {
+            packageName in NotificationManagerCompat.getEnabledListenerPackages(this)
+        }
+        val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            refresh++
+        }
+        val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
+            destination = it
+        }
+        LaunchedEffect(refresh) {
+            busy = true
+            val issues = mutableListOf<String>()
+            fun <T> read(label: String, query: () -> List<T>): List<T> = try {
+                query()
+            } catch (e: RuntimeException) {
+                issues += "$label 读取失败 · ${e.javaClass.simpleName}"
+                emptyList()
+            }
+            sims = withContext(Dispatchers.IO) { read("SIM") { readSims() } }
+            history = withContext(Dispatchers.IO) {
+                if (allowed(READ_SMS)) {
+                    (read("短信") { readSms() } + read("彩信") { readMms() }).sortedByDescending { it.time }
+                } else emptyList()
+            }
+            errors = issues
+            busy = false
+        }
+        LaunchedEffect(revision) {
+            events = withContext(Dispatchers.IO) { db.events() }
+        }
+        LaunchedEffect(destination) {
+            val uri = destination ?: return@LaunchedEffect
+            val samples = events + history
+            val message = try {
+                withContext(Dispatchers.IO) {
+                    val stream = contentResolver.openOutputStream(uri) ?: throw IOException()
+                    stream.bufferedWriter().use { it.write(report(sims, samples, Build.VERSION.SDK_INT)) }
+                }
+                "已导出 ${samples.size} 条诊断样本"
+            } catch (_: IOException) {
+                "写入失败，请更换保存位置"
+            } catch (_: SecurityException) {
+                "没有该位置的写入权限"
+            }
+            Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+            destination = null
+        }
+
+        Column(Modifier.fillMaxSize().background(Paper).safeDrawingPadding()) {
+            Column(Modifier.fillMaxWidth().background(Ink).padding(horizontal = 20.dp, vertical = 16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Message Hub Agent", Modifier.weight(1f), color = Color.White,
+                        fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                    Text("v0.1.0", color = Mint, fontSize = 13.sp)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (active) "正在记录 · 本机保存" else "开始记录短信广播和通知",
+                        Modifier.weight(1f), color = Mint, fontSize = 14.sp)
+                    Switch(checked = active, onCheckedChange = {
+                        db.recording = it
+                        active = it
+                    }, colors = SwitchDefaults.colors(checkedTrackColor = Mint, checkedThumbColor = Ink))
                 }
             }
+            PrimaryTabRow(selectedTabIndex = tab, containerColor = Color.White) {
+                listOf("设备", "短信", "应用通知").forEachIndexed { index, name ->
+                    Tab(selected = tab == index, onClick = { tab = index }, text = { Text(name) })
+                }
+            }
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            when (tab) {
+                0 -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    item {
+                        Panel {
+                            Heading(Build.MANUFACTURER + " · " + Build.MODEL)
+                            Hint("Android ${Build.VERSION.RELEASE}  /  API ${Build.VERSION.SDK_INT}")
+                            sims.forEach { sim ->
+                                HorizontalDivider()
+                                Heading("SIM ${sim.slot + 1}   ${sim.carrier}")
+                                Text("SubId ${sim.id}    " + sim.number.ifBlank { "系统未提供号码" })
+                            }
+                            if (sims.isEmpty()) Hint(if (allowed(READ_PHONE_STATE)) "未读到活动订阅" else "授权后查看活动 SIM 卡")
+                            TextButton(onClick = { refresh++ }) { Text("刷新设备和收件箱") }
+                        }
+                    }
+                    item {
+                        Panel {
+                            Heading("诊断权限")
+                            Permission("卡槽与订阅", READ_PHONE_STATE in permissions) {
+                                request.launch(arrayOf(READ_PHONE_STATE))
+                            }
+                            Permission("本机号码", READ_PHONE_NUMBERS in permissions) {
+                                request.launch(arrayOf(READ_PHONE_NUMBERS))
+                            }
+                            Permission("收件箱", READ_SMS in permissions) { request.launch(arrayOf(READ_SMS)) }
+                            Permission("实时短信", RECEIVE_SMS in permissions) { request.launch(arrayOf(RECEIVE_SMS)) }
+                            Permission("通知使用权", notificationAccess, if (connected) "已连接" else "已授权 · 等待连接") {
+                                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                            }
+                            Hint("仅记录 Google 信息和 WhatsApp 系列通知。部分机型会限制侧载应用的短信或通知权限。")
+                            TextButton(onClick = {
+                                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
+                            }) { Text("打开应用设置") }
+                        }
+                    }
+                    item {
+                        Panel {
+                            Heading("本机记录 · ${events.size} / 200")
+                            Hint("保留最近 200 条广播和通知快照，含可读取的图片缩略图。短信和 MMS 收件箱单独读取。")
+                            Hint("报告含时间、来源、长度和本次导出的标识代号，排除号码、正文、标题和图片。")
+                            Button(enabled = !busy && destination == null, onClick = {
+                                save.launch("MessageHub-${System.currentTimeMillis()}.json")
+                            }) { Text("导出脱敏报告") }
+                            TextButton(enabled = events.isNotEmpty(), onClick = { confirmClear = true }) {
+                                Text("清空本机记录", color = Color(0xFFAA4026))
+                            }
+                        }
+                    }
+                    items(errors) { Text(it, color = Color.Red) }
+                }
+                1 -> Feed(events.filter { it.kind == "SMS 广播" }, history, sims, false, active) { refresh++ }
+                2 -> Feed(events.filterNot { it.kind == "SMS 广播" }, emptyList(), sims, true, active) { refresh++ }
+            }
+        }
+        if (confirmClear) AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("清空诊断记录？") },
+            text = { Text("删除本机记录的广播、通知和缩略图。系统收件箱保留原样。") },
+            confirmButton = { TextButton(onClick = { db.clear(); confirmClear = false }) { Text("清空") } },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } }
+        )
+    }
+}
+
+@Composable
+private fun Panel(content: @Composable ColumnScope.() -> Unit) {
+    Surface(shape = RoundedCornerShape(16.dp), color = Color.White) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+            content = content)
+    }
+}
+
+@Composable
+private fun Heading(label: String) {
+    Text(label, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, color = Ink)
+}
+
+@Composable
+private fun Hint(label: String) {
+    Text(label, color = Muted, fontSize = 13.sp, lineHeight = 20.sp)
+}
+
+@Composable
+private fun Permission(label: String, granted: Boolean, state: String = "已授权", open: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f))
+        TextButton(onClick = open) { Text(if (granted) state else "去授权") }
+    }
+}
+
+@Composable
+private fun Feed(events: List<Sample>, history: List<Sample>, sims: List<Sim>, notifications: Boolean,
+                 active: Boolean, refresh: () -> Unit) {
+    val options = if (notifications) listOf("全部", "Google 信息", "WhatsApp", "WhatsApp Business")
+        else listOf("全部", "SMS 广播", "SMS 收件箱", "MMS 收件箱")
+    var filter by rememberSaveable(notifications) { mutableIntStateOf(0) }
+    val samples = remember(events, history, filter) {
+        (events + history).filter { filter == 0 || it.kind == options[filter] }.sortedByDescending { it.time }
+    }
+    Column {
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            options.forEachIndexed { index, option ->
+                FilterChip(selected = index == filter, onClick = { filter = index }, label = { Text(option) })
+            }
+        }
+        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Hint("${samples.size} 条样本 · " + if (active) "记录中" else "已暂停")
+            Spacer(Modifier.weight(1f))
+            if (!notifications) TextButton(onClick = refresh) { Text("刷新收件箱") }
+        }
+        val tip = if (notifications)
+            "每次通知更新单独记录。Google 信息的通知无法单独确认 RCS，WhatsApp 接收账号待核对。"
+        else "最近 60 条 SMS 和 15 条 MMS。广播与收件箱分开核对，进垃圾箱情况需在原应用确认。"
+        Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { Hint(tip) }
+        key(filter) {
+            LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (samples.isEmpty()) item {
+                    Panel {
+                        Heading("暂无样本")
+                        Hint(if (notifications) "在设备页授权通知使用权并开启记录，再发送一条测试消息。"
+                            else "在设备页检查短信权限。开启记录后接收测试短信，或刷新读取历史记录。")
+                    }
+                }
+                items(samples) { sample -> SampleCard(sample, sims) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SampleCard(sample: Sample, sims: List<Sim>) {
+    var expanded by remember(sample) { mutableStateOf(false) }
+    val time = remember(sample.time) {
+        SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date(sample.time))
+    }
+    Panel {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(sample.kind, color = Accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Hint(time)
+        }
+        Heading(sample.title.ifBlank { "无标题或发件人" })
+        if (sample.kind.startsWith("SMS") || sample.kind.startsWith("MMS")) {
+            val match = sims.find { it.id == sample.sub }
+            Hint("SubId ${sample.sub ?: "未知"}" + if (match != null)
+                " · 当前 SIM${match.slot + 1}  ${match.number}" else " · 当前无匹配订阅")
+        }
+        Text(sample.body.ifBlank { "未取得正文" }, maxLines = if (expanded) Int.MAX_VALUE else 4,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        sample.image?.let { data ->
+            val preview = remember(data) { BitmapFactory.decodeByteArray(data, 0, data.size)?.asImageBitmap() }
+            if (preview != null) Image(preview, "图片缩略图", Modifier.fillMaxWidth().heightIn(max = 220.dp))
+        }
+        if (expanded) {
+            HorizontalDivider()
+            SelectionContainer {
+                Hint(sample.fields.entries.joinToString("\n") { (name, value) -> "$name  $value" })
+            }
+        }
+        TextButton(onClick = { expanded = !expanded }) {
+            Text(if (expanded) "收起" else "查看诊断字段")
         }
     }
 }
