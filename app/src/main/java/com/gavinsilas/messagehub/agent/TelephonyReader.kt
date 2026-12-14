@@ -34,6 +34,8 @@ class SmsReceiver : BroadcastReceiver() {
             intent.getIntExtra("subscription", -1)).takeIf { it >= 0 }
         val slot = intent.getIntExtra("android.telephony.extra.SLOT_INDEX", intent.getIntExtra("slot", -1))
         val snapshot = context.snapshot()
+        val agent = Agent.get(context)
+        if (agent.enabled && agent.paired && snapshot.isNotEmpty()) agent.journal.remember(snapshot,received)
         val pending = goAsync()
         db.capture(done = { pending.finish() }) {
             val fields = buildMap {

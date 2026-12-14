@@ -34,6 +34,7 @@ class Agent(val context: Context) {
     val policy get() = config.optJSONObject("policy") ?: JSONObject()
     val paired get() = config.has("asset") && !prefs.getBoolean("revoked", false)
     val enabled get() = prefs.getBoolean("enabled", false)
+    val journal by lazy { RadioJournal(prefs) }
     val queue by lazy { Outbox(this) }
     val state = MutableStateFlow("")
     private val keys by lazy { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }
@@ -50,13 +51,13 @@ class Agent(val context: Context) {
         return Base64.getEncoder().encodeToString(keys.getCertificate(alias).publicKey.encoded)
     }
 
-    fun post(action: String, data: String = "{}", file: File? = null, checksum: String? = null): JSONObject {
+    fun post(action: String, data: String = "{}", proof: FileProof? = null, stream: (() -> InputStream)? = null): JSONObject {
         val path = "/api/agent/$action"
         val uid = db.installationId
         val now = System.currentTimeMillis()
         val nonce = UUID.randomUUID().toString().replace("-", "")
         val bytes = data.toByteArray()
-        val hash = checksum ?: sha(bytes)
+        val hash = proof?.sha256 ?: sha(bytes)
         val signature = try {
             Signature.getInstance("SHA256withECDSA").run {
                 initSign(keys.getKey(alias, null) as PrivateKey)
@@ -76,9 +77,9 @@ class Agent(val context: Context) {
             http.setRequestProperty("X-Time", now.toString())
             http.setRequestProperty("X-Signature", signature)
             http.setRequestProperty("X-Sha256", hash)
-            http.setRequestProperty("Content-Type", if (file == null) "application/json" else "application/octet-stream")
-            http.setFixedLengthStreamingMode(file?.length() ?: bytes.size.toLong())
-            http.outputStream.use { out -> if (file == null) out.write(bytes) else file.inputStream().use { it.copyTo(out) } }
+            http.setRequestProperty("Content-Type", if (stream == null) "application/json" else "application/octet-stream")
+            http.setFixedLengthStreamingMode(proof?.size ?: bytes.size.toLong())
+            http.outputStream.use { out -> if (stream == null) out.write(bytes) else stream().use { it.copyTo(out) } }
             val code = http.responseCode
             if (code == 403) prefs.edit { putBoolean("revoked", true); putBoolean("enabled", false) }
             if (code != 200) throw IOException("HTTP $code")
@@ -111,15 +112,21 @@ class Agent(val context: Context) {
         return paired
     }
 
+    fun flushRadio() {
+        val version = runCatching { context.packageManager.getPackageInfo("com.google.android.apps.messaging",0).versionName }.getOrNull()
+        journal.flush(version.orEmpty()) { post("radio",it.toString()) }
+    }
+
     @Synchronized fun sync(foreground: Boolean) {
         if (!enabled) return
         try {
             if (!paired && !register()) {
-                state.value = "待管理员认领 · 10 分钟内有效"
+                state.value = "待管理员认领 · 有效至 ${testTime(config.getLong("expires"))}"
                 return
             }
             val radio = if (context.allowed(READ_PHONE_STATE)) runCatching { context.readSims() }.getOrNull() else null
             val sims = radio.orEmpty()
+            if (db.recording && radio != null) journal.remember(radio,System.currentTimeMillis())
             val seq = prefs.getLong("seq", 0) + 1
             if (!prefs.edit().putLong("seq", seq).commit()) throw IOException("无法保存上报序号")
             val access = if (Build.VERSION.SDK_INT >= 27) {
@@ -137,16 +144,15 @@ class Agent(val context: Context) {
             require(rule.getInt("days") in 1..30 && rule.getInt("previewMiB") in 1..200 &&
                 rule.getInt("totalMiB") in 32..4096 && rule.getInt("previewMiB") <= rule.getInt("totalMiB"))
             prefs.edit { putString("config", next.toString()) }
-            db.tidy(next.optLong("clearAt") > prefs.getLong("clearRequest",0))
+            val previews = beat.getLong("previews")
+            val used = beat.getLong("bytes") + previews
+            val pressure = capacityHint(used,rule.getInt("totalMiB")*MIB)
+            db.tidy(next.optLong("clearAt") > prefs.getLong("clearRequest",0) || (pressure.isNotEmpty() && previews > 0))
             prefs.edit { putLong("clearRequest",next.optLong("clearAt")) }
-            if (db.recording && radio != null) {
-                val slots = JSONObject()
-                for (sim in sims) if (sim.slot >= 0) slots.put(sim.slot.toString(),sim.id)
-                val version = runCatching { context.packageManager.getPackageInfo("com.google.android.apps.messaging",0).versionName }.getOrNull()
-                post("radio",JSONObject().put("observed",System.currentTimeMillis()).put("slots",slots)
-                    .put("messagesVersion",version.orEmpty()).toString())
+            if (enabled) {
+                flushRadio()
+                queue.retry()
             }
-            queue.retry()
             state.value = "已同步 · ${testTime(next.getLong("seen"))}"
         } catch (e: Exception) {
             state.value = when {

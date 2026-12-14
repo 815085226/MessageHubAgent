@@ -7,13 +7,14 @@ import java.security.MessageDigest
 data class ImagePart(val id: Long, val mime: String, val order: Int)
 data class FileProof(val size: Long, val sha256: String)
 
-fun copyAndHash(input: InputStream, output: OutputStream? = null): FileProof {
+fun copyAndHash(input: InputStream, output: OutputStream? = null, maxBytes: Long = Long.MAX_VALUE): FileProof {
     val hash = MessageDigest.getInstance("SHA-256")
     val buffer = ByteArray(65536)
     var size = 0L
     while (true) {
         val n = input.read(buffer)
         if (n < 0) break
+        if (size + n > maxBytes) throw java.io.IOException("large")
         output?.write(buffer, 0, n)
         hash.update(buffer, 0, n)
         size += n

@@ -13,6 +13,7 @@ fun validReceipt(receipt: JSONObject, event: String, part: String, proof: FilePr
     receipt.optLong("size") == proof.size && receipt.optString("sha256") == proof.sha256
 
 class Outbox(private val agent: Agent) {
+    val changes = kotlinx.coroutines.flow.MutableStateFlow(0)
     private val root = File(agent.context.noBackupFilesDir,"reviewed").apply { mkdirs() }
     private val prefs = agent.prefs
     private fun jobs() = root.listFiles().orEmpty().filter { it.isDirectory && File(it,"job").exists() }
@@ -35,6 +36,35 @@ class Outbox(private val agent: Agent) {
         }
     }
 
+    private fun source(part: String) = agent.context.contentResolver
+        .openInputStream(ImagePart(part.toLong(),"",0).uri) ?: throw IOException("empty")
+
+    private fun proof(info: JSONObject) = FileProof(info.getLong("size"),info.getString("sha256"))
+
+    // Online requests stream the system file. On failure pin the reviewed bytes for an offline retry.
+    private fun retain(dir: File) {
+        val job = JSONObject(AtomicFile(File(dir,"job")).readFully().decodeToString())
+        val parts = job.getJSONObject("parts")
+        var free = agent.policy.optInt("totalMiB",512)*MIB - stats().getLong("bytes") -
+            agent.db.events().sumOf { it.previewBytes }
+        for (part in parts.keys()) {
+            val file = File(dir,part)
+            if (file.exists()) continue
+            val expected = proof(parts.getJSONObject(part))
+            if (expected.size > free || root.usableSpace < expected.size + 16*MIB) throw IOException("capacity")
+            val tmp = File(dir,"$part.tmp")
+            try {
+                val actual = source(part).use { input -> tmp.outputStream().use { output ->
+                    copyAndHash(input,output,expected.size).also { output.fd.sync() }
+                } }
+                if (actual != expected || !tmp.renameTo(file)) throw IOException("changed")
+                free -= expected.size
+            } finally {
+                tmp.delete()
+            }
+        }
+    }
+
     // Store only the exact selection approved in the dialog. Once committed, only verified receipts release files.
     @Synchronized fun submit(body: String, attachments: Map<Long, String>): Long {
         val task = File(root,"${System.currentTimeMillis()}-${sha(body.toByteArray())}")
@@ -42,7 +72,7 @@ class Outbox(private val agent: Agent) {
         val samples = JSONObject(body).getJSONArray("samples")
         val bodyBytes = body.toByteArray().size
         val limit = agent.policy.optInt("totalMiB",512)*MIB
-        var used = stats().getLong("bytes") + agent.db.events().sumOf { it.previewBytes } + bodyBytes
+        val used = stats().getLong("bytes") + agent.db.events().sumOf { it.previewBytes } + bodyBytes
         if (used >= limit || root.usableSpace < bodyBytes+16*MIB) throw IOException("capacity")
         task.mkdirs()
         try {
@@ -53,28 +83,7 @@ class Outbox(private val agent: Agent) {
                 for (key in fields.keys().asSequence().filter { it.startsWith("picture") }) {
                     val part = fields.getString(key).substringBefore(" · ").toLong()
                     val original = attachments[part] ?: continue
-                    val uri = ImagePart(part,"",0).uri
-                    val file = File(task,part.toString())
-                    val proof = agent.context.contentResolver.openInputStream(uri)?.use { input ->
-                        file.outputStream().use { output ->
-                            val hash = java.security.MessageDigest.getInstance("SHA-256")
-                            val buf = ByteArray(65536)
-                            var size = 0L
-                            while (true) {
-                                val n = input.read(buf)
-                                if (n < 0) break
-                                size += n
-                                if (size > 32*MIB) throw IOException("large")
-                                if (used+size > limit || root.usableSpace < 16*MIB) throw IOException("capacity")
-                                hash.update(buf,0,n)
-                                output.write(buf,0,n)
-                            }
-                            output.fd.sync()
-                            if (size == 0L) throw IOException("empty")
-                            FileProof(size,hash.digest().joinToString("") { "%02x".format(it) })
-                        }
-                    } ?: throw IOException("empty")
-                    used += proof.size
+                    val proof = source(part.toString()).use { copyAndHash(it,maxBytes=32*MIB) }
                     metadata.put(part.toString(),JSONObject().put("index",i).put("source",original)
                         .put("size",proof.size).put("sha256",proof.sha256))
                 }
@@ -89,12 +98,29 @@ class Outbox(private val agent: Agent) {
     }
 
     private fun attempt(dir: File): Long {
+        val result = send(dir)
+        if (result == 0L && dir.exists()) {
+            try {
+                retain(dir)
+            } catch (e: Exception) {
+                prefs.edit { putString("error", if (e.message == "capacity") "空间不足 · 仅记录待传来源" else "附件不可读或已变更 · 未缓存") }
+            }
+        }
+        changes.value++
+        return result
+    }
+
+    private fun send(dir: File): Long {
         if (!agent.enabled || !agent.paired) return 0L
         if (agent.policy.optBoolean("wifi") && !agent.wifi()) {
             prefs.edit { putString("error","等待 Wi-Fi") }
             return 0L
         }
         return try {
+            if (agent.db.recording && agent.context.allowed(android.Manifest.permission.READ_PHONE_STATE)) {
+                runCatching { agent.context.readSims() }.getOrNull()?.let { agent.journal.remember(it,System.currentTimeMillis()) }
+            }
+            agent.flushRadio()
             val file = File(dir,"job")
             val job = JSONObject(AtomicFile(file).readFully().decodeToString())
             val receipt = job.optJSONObject("receipt") ?: agent.post("report",File(dir,"body").readText()).also {
@@ -105,10 +131,15 @@ class Outbox(private val agent: Agent) {
             for (part in parts.keys().asSequence().toList()) {
                 val info = parts.getJSONObject(part)
                 val event = receipt.getJSONArray("events").getString(info.getInt("index"))
-                val proof = FileProof(info.getLong("size"),info.getString("sha256"))
-                val source = info.getString("source")
+                val proof = proof(info)
+                val original = info.getString("source")
                 val copy = File(dir,part)
-                val response = agent.post("file/$event/$part/$source",file=copy,checksum=proof.sha256)
+                if (!agent.enabled) return 0L
+                if (!copy.exists() && source(part).use { copyAndHash(it,maxBytes=32*MIB) } != proof)
+                    throw IOException("receipt")
+                val response = agent.post("file/$event/$part/$original",proof=proof) {
+                    if (copy.exists()) copy.inputStream() else source(part)
+                }
                 if (!validReceipt(response,event,part,proof)) throw IOException("receipt")
                 parts.remove(part)
                 save(file, job.toString())

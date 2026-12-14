@@ -38,7 +38,14 @@ fun Monitor(agent: Agent, online: Boolean, radioPermission: Boolean, refresh: In
         val subs = agent.context.getSystemService(SubscriptionManager::class.java)
         @Suppress("DEPRECATION")
         val listener = object : SubscriptionManager.OnSubscriptionsChangedListener() {
-            override fun onSubscriptionsChanged() { signal++ }
+            override fun onSubscriptionsChanged() {
+                if (agent.enabled && agent.paired && agent.db.recording) {
+                    runCatching { agent.context.readSims() }.getOrNull()?.let {
+                        agent.journal.remember(it,System.currentTimeMillis())
+                    }
+                }
+                signal++
+            }
         }
         @Suppress("DEPRECATION","MissingPermission")
         if (radioPermission) subs?.addOnSubscriptionsChangedListener(listener)
@@ -66,7 +73,13 @@ fun DeviceLink(agent: Agent, change: () -> Unit) {
     val cfg = agent.config
     val scope = rememberCoroutineScope()
     var stats by remember { mutableStateOf(org.json.JSONObject()) }
-    LaunchedEffect(state) { stats = withContext(Dispatchers.IO) { agent.queue.stats() } }
+    val revision by agent.db.revision.collectAsState()
+    val queueVersion by agent.queue.changes.collectAsState()
+    LaunchedEffect(state,revision,queueVersion) {
+        stats = withContext(Dispatchers.IO) {
+            agent.queue.stats().put("previews",agent.db.events().sumOf { it.previewBytes })
+        }
+    }
     Text(if (agent.paired) "${cfg.optString("asset")} · ${cfg.optString("team")}" else "设备认领",
         style = MaterialTheme.typography.titleLarge)
     Text("Message Hub · $REPORT_HOST",style = MaterialTheme.typography.bodySmall)
@@ -89,6 +102,19 @@ fun DeviceLink(agent: Agent, change: () -> Unit) {
     Text("登记只送安装标识、公钥、机型和版本。认领后同步权限、运行与存储状态。记录期间另同步卡槽与订阅。消息和完整图片逐次审核，确认的待传任务会自动重试。",
         style = MaterialTheme.typography.bodySmall)
     if (state.isNotBlank()) Text(state)
+    if (agent.paired) {
+        val policy = agent.policy
+        val limit = policy.optLong("totalMiB",512)
+        val bytes = stats.optLong("bytes")+stats.optLong("previews")
+        Text("策略 v${policy.optInt("version")} · " + (if (policy.optBoolean("wifi")) "Wi-Fi 补传" else "联网补传"))
+        Text("附件与队列 ${bytes / 1024} KiB / $limit MiB · 保留预览 ${policy.optInt("days",3)} 天",
+            style = MaterialTheme.typography.bodySmall)
+        LinearProgressIndicator(progress = { (bytes.toFloat() / (limit * MIB)).coerceIn(0f,1f) },
+            modifier = Modifier.fillMaxWidth())
+        val hint = capacityHint(bytes,limit*MIB)
+        if (hint.isNotBlank()) Text(hint,color = MaterialTheme.colorScheme.error)
+        Text("换卡后在后台重新核验。原机重装前请先确认无待传任务。",style = MaterialTheme.typography.bodySmall)
+    }
     val oldest = stats.optLong("oldest")
     if (oldest > 0) {
         val hours = (System.currentTimeMillis()-oldest)/3600000
