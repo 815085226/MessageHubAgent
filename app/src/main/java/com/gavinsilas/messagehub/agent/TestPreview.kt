@@ -43,6 +43,9 @@ fun TestPreview(round: TestRound, deviceId: String, onClose: () -> Unit, sent: (
     val scope = rememberCoroutineScope()
     var selected by remember { mutableStateOf(round.samples.indices.toSet()) }
     val context = androidx.compose.ui.platform.LocalContext.current
+    val agent = Agent.get(context)
+    var attachments by remember { mutableStateOf(emptySet<Long>()) }
+    var sourceHashes by remember { mutableStateOf(emptyMap<Long, String>()) }
     var receivers by remember { mutableStateOf(emptyMap<Int, String>()) }
     var verified by remember { mutableStateOf(emptyMap<Int, String>()) }
     var rcs by remember { mutableStateOf(emptyMap<Int, String>()) }
@@ -92,13 +95,26 @@ fun TestPreview(round: TestRound, deviceId: String, onClose: () -> Unit, sent: (
                             label = { Text("实收号码 · 5 至 15 位数字，可留空") },
                             onValueChange = { if (it.matches(Regex("[+]?[0-9]{0,15}"))) receivers = receivers + (index to it) })
                         SampleCard(sample)
+                        for (part in sample.parts) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = part.id in attachments, enabled = !sending && index in selected,
+                                    onCheckedChange = { attachments = if (it) attachments + part.id else attachments - part.id })
+                                Text("另行上传完整接收文件 · 部件 ${part.id}（上限 32 MiB）")
+                            }
+                            if (part.id in attachments) OutlinedTextField(value = sourceHashes[part.id].orEmpty(),
+                                enabled = !sending && index in selected,
+                                onValueChange = { if (it.matches(Regex("[a-fA-F0-9]{0,64}"))) sourceHashes = sourceHashes + (part.id to it.lowercase()) },
+                                label = { Text("可选 · 发送源文件 A 的 SHA-256") })
+                        }
                     }
                 }
-                if (BuildConfig.REPORT_TOKEN.isBlank()) Text("本地测试版 · 原始报告仅预览")
+                if (!agent.paired || !agent.enabled) Text("请先在设备页认领并开启同步")
+                else Text("确认后自动重试待传任务，暂停同步可停止后续重试。", style = MaterialTheme.typography.bodySmall)
+                if (selected.size > 275) Text("每轮最多提交 275 条，请减少勾选")
                 if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(enabled = !sending, onClick = onClose) { Text("返回") }
-                    Button(modifier = Modifier.weight(1f), enabled = BuildConfig.REPORT_TOKEN.isNotBlank() && !sending && (selected.isNotEmpty() || round.samples.isEmpty()) &&
+                    Button(modifier = Modifier.weight(1f), enabled = agent.paired && agent.enabled && selected.size <= 275 && !sending && (selected.isNotEmpty() || round.samples.isEmpty()) &&
                             selected.all { receivers[it].isNullOrBlank() || receivers[it]!!.matches(Regex("[+]?[0-9]{5,15}")) },
                         onClick = {
                             val rows = selected
@@ -114,14 +130,20 @@ fun TestPreview(round: TestRound, deviceId: String, onClose: () -> Unit, sent: (
                                             Build.VERSION.RELEASE, Build.VERSION.SDK_INT, rows, notes, states, observation,
                                             receivers, context::reportPreview)
                                         if (body.toByteArray().size > 8 * 1024 * 1024) throw IOException("HTTP 413")
-                                        sendTestReport(body)
+                                        val files = rows.flatMap { round.samples[it].parts }.map { it.id }
+                                            .filter { it in attachments }.associateWith { sourceHashes[it].orEmpty().ifEmpty { "unknown" } }
+                                        if (files.values.any { it != "unknown" && it.length != 64 }) throw IOException("source")
+                                        agent.queue.submit(body,files)
                                     }
                                     sent(id, rows.size)
                                 } catch (e: IOException) {
                                     error = when (e.message) {
                                         "HTTP 413" -> "超过 8 MiB，请减少勾选的样本"
-                                        "HTTP 401" -> "Token 验证失败"
-                                        else -> "发送失败，请检查网络或服务后重试"
+                                        "source" -> "源文件摘要需要 64 位，或留空"
+                                        "large" -> "单张附件超过 32 MiB，未加入队列"
+                                        "capacity" -> "存储空间不足，未加入队列"
+                                        "HTTP 401" -> "设备签名验证失败"
+                                        else -> "附件不可读或保存失败，未加入队列，请重试"
                                     }
                                 } catch (_: JSONException) {
                                     error = "报告或回执格式异常，请重试"

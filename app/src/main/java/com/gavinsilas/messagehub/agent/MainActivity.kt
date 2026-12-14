@@ -51,10 +51,18 @@ private val Accent = Color(0xFF006958)
 
 class MainActivity : ComponentActivity() {
     private var refresh by mutableIntStateOf(0)
+    private var screenActive by mutableStateOf(false)
+    private val agent by lazy { Agent.get(this) }
+
+    override fun onPause() {
+        screenActive = false
+        super.onPause()
+    }
     private val db by lazy { Diagnostics.get(this) }
 
     override fun onResume() {
         super.onResume()
+        screenActive = true
         db.tidy()
         refresh++
     }
@@ -94,7 +102,7 @@ class MainActivity : ComponentActivity() {
         var busy by remember { mutableStateOf(true) }
         var checking by remember { mutableStateOf(false) }
         var probe by remember {
-            mutableStateOf(if (BuildConfig.REPORT_TOKEN.isEmpty()) Probe.UNCONFIGURED else Probe.UNCHECKED)
+            mutableStateOf(if (!agent.paired) Probe.UNCONFIGURED else Probe.UNCHECKED)
         }
         val scope = rememberCoroutineScope()
         var sending by remember { mutableStateOf(false) }
@@ -108,6 +116,8 @@ class MainActivity : ComponentActivity() {
         val permissions = remember(refresh) {
             setOf(READ_PHONE_STATE, READ_PHONE_NUMBERS, READ_SMS, RECEIVE_SMS).filter { allowed(it) }
         }
+        val linkState by agent.state.collectAsState()
+        key(agent.enabled) { Monitor(agent, screenActive, READ_PHONE_STATE in permissions, refresh, active) }
         val notificationAccess = remember(refresh) {
             if (Build.VERSION.SDK_INT >= 27) {
                 getSystemService(NotificationManager::class.java)?.isNotificationListenerAccessGranted(
@@ -150,10 +160,14 @@ class MainActivity : ComponentActivity() {
             }
             errors = issues
             if (preparing) {
-                val latest = withContext(Dispatchers.IO) { db.events() }
+                val latest = withContext(Dispatchers.IO) {
+                    val inbox = if (allowed(READ_SMS)) read("短信") { readSms(testStart) } +
+                        read("彩信") { readMms(since = testStart) } else emptyList()
+                    db.events() + inbox.map { it.observed(sims, System.currentTimeMillis(), false) }
+                }
+                errors = issues
                 val end = System.currentTimeMillis()
-                preview = TestRound(testStart, end, sims, testSamples(latest + history.filter { it.kind == "SMS 收件箱" } +
-                    history.filter { it.kind == "MMS 收件箱" }.take(15), testStart, end),
+                preview = TestRound(testStart, end, sims, testSamples(latest, testStart, end),
                     checks.copy(listener = notificationAccess && connected, readOk = issues.isEmpty()))
                 preparing = false
             }
@@ -220,6 +234,8 @@ class MainActivity : ComponentActivity() {
                             }
                             Text(db.installationId.take(12).chunked(4).joinToString(" "), style = MaterialTheme.typography.headlineMedium)
                             Hint("安装编号前 12 位 · 诊断权限 ${checks.granted}/5")
+                            DeviceLink(agent) { refresh++ }
+                            HorizontalDivider()
                             LinearProgressIndicator(progress = { checks.granted / 5f }, modifier = Modifier.fillMaxWidth())
                             CheckRow("诊断记录", active, "已开启", "已关闭 · 使用顶部开关")
                             CheckRow("通知监听", checks.listener, "已连接",
@@ -230,14 +246,14 @@ class MainActivity : ComponentActivity() {
                                 probe == Probe.OK -> Accent
                                 else -> Color(0xFFAA4026)
                             }
-                            Text(if (checking) "正在验证服务器和 Token…"
-                                else "上次检查 · 服务器 ${probe.server} · Token ${probe.token}", color = netColor)
+                            Text(if (checking) "正在验证服务器和设备签名…"
+                                else "上次检查 · 服务器 ${probe.server} · 设备签名 ${probe.token}", color = netColor)
                             Hint("重新检查会刷新本机数据并验证 $REPORT_HOST，不发送报告。")
                             OutlinedButton(enabled = !busy && !checking && !sending, onClick = {
                                 refresh++
                                 checking = true
                                 scope.launch {
-                                    probe = withContext(Dispatchers.IO) { checkServer() }
+                                    probe = withContext(Dispatchers.IO) { agent.checkServer() }
                                     checking = false
                                 }
                             }) { Text(if (checking) "检查中…" else "重新检查") }
@@ -330,12 +346,12 @@ class MainActivity : ComponentActivity() {
                         Panel {
                             Heading("本机记录 · ${events.size} / 200")
                             val bytes = events.sumOf { it.previewBytes }
-                            Hint("可释放预览 $bytes B · 最多 3 天或 50 MiB。不会删除系统消息和导出文件。")
+                            Hint("可释放预览 $bytes B · 最多 ${agent.policy.optInt("days",3)} 天或 ${agent.policy.optInt("previewMiB",50)} MiB。不会删除系统消息和导出文件。")
                             TextButton(enabled = bytes > 0, onClick = { db.tidy(all = true) }) { Text("仅清理预览") }
                             ManualFile()
                             Hint("保留最近 200 条广播和通知快照，含可读取的图片缩略图。短信和 MMS 收件箱单独读取。")
                             Hint("报告含自检结果、时间、来源、长度和本次报告的标识代号，排除号码、正文、标题、Token 和图片。")
-                            if (BuildConfig.REPORT_TOKEN.isNotEmpty()) {
+                            if (agent.paired && agent.enabled && linkState.isNotBlank()) {
                                 Hint("发送至 $REPORT_HOST · 附带安装编号 ${db.installationId.take(12)}")
                                 Button(enabled = !sending && !checking && !busy, onClick = {
                                     sending = true
@@ -345,7 +361,7 @@ class MainActivity : ComponentActivity() {
                                     scope.launch {
                                         try {
                                             val id = withContext(Dispatchers.IO) {
-                                                sendReport(report(cards, samples, Build.VERSION.SDK_INT, db.installationId, checks) { reportPreview(it) != null })
+                                                agent.post("redacted",report(cards, samples, Build.VERSION.SDK_INT, db.installationId, checks) { reportPreview(it) != null }).getLong("id")
                                             }
                                             receipt = "已发送 ${samples.size} 条样本 · 报告 #$id"
                                         } catch (e: IOException) {
@@ -374,7 +390,7 @@ class MainActivity : ComponentActivity() {
         }
         preview?.let { round ->
             TestPreview(round, db.installationId, onClose = { preview = null }) { id, count ->
-                testReceipt = "原始报告 #$id · 已发送 $count 条样本"
+                testReceipt = if (id == 0L) "已加入待传队列 · $count 条样本" else "原始报告 #$id · 已发送 $count 条样本"
                 db.testStart = 0
                 testStart = 0
                 preview = null

@@ -36,7 +36,7 @@ fun Context.allowed(permission: String) =
     checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
 // Keep notification snapshots and SMS broadcasts distinct from live inbox queries.
-class Diagnostics private constructor(context: Context) :
+class Diagnostics private constructor(private val context: Context) :
     SQLiteOpenHelper(context, "diagnostics.db", null, 1) {
     private val worker = Executors.newSingleThreadExecutor()
     val revision = MutableStateFlow(0)
@@ -66,7 +66,8 @@ class Diagnostics private constructor(context: Context) :
         worker.execute {
             try {
                 if (!recording) return@execute
-                val event = sample()
+                val received = sample()
+                val event = received.copy(fields = received.fields + ("eventKey" to UUID.randomUUID().toString()))
                 val row = ContentValues().apply {
                     put("kind", event.kind)
                     put("time", event.time)
@@ -92,17 +93,19 @@ class Diagnostics private constructor(context: Context) :
                 writableDatabase.execSQL("UPDATE events SET image=NULL WHERE image IS NOT NULL")
                 writableDatabase.execSQL("VACUUM")
             } else prune()
+            Agent.get(context).prefs.edit { putLong("cleared",System.currentTimeMillis()) }
             revision.value++
         }
     }
 
     private fun prune() {
         val db = writableDatabase
+        val policy = Agent.get(context).policy
         db.execSQL("UPDATE events SET image=NULL WHERE image IS NOT NULL AND time < ?",
-            arrayOf(System.currentTimeMillis() - 3 * 86400000L))
+            arrayOf(System.currentTimeMillis() - policy.optInt("days",3) * 86400000L))
         val images = db.rawQuery("SELECT id,length(image) FROM events WHERE image IS NOT NULL ORDER BY id DESC", null)
             .use { c -> buildList { while (c.moveToNext()) add(c.getLong(0) to c.getLong(1)) } }
-        val old = expiredPreviews(images, 50 * 1024 * 1024L)
+        val old = expiredPreviews(images, policy.optInt("previewMiB",50) * 1024 * 1024L)
         if (old.isNotEmpty()) db.execSQL("UPDATE events SET image=NULL WHERE id IN (${old.joinToString()})")
     }
 

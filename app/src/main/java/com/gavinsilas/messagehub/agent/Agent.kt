@@ -1,0 +1,171 @@
+package com.gavinsilas.messagehub.agent
+
+import android.Manifest.permission.*
+import android.app.NotificationManager
+import android.content.ComponentName
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.edit
+import androidx.work.*
+import java.io.*
+import java.net.URL
+import java.security.*
+import java.security.spec.ECGenParameterSpec
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.HttpsURLConnection
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONObject
+
+fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+fun signedData(path: String, id: String, time: Long, nonce: String, digest: String) =
+    listOf(path, id, time.toString(), nonce, digest).joinToString("\n").toByteArray()
+
+class Agent(val context: Context) {
+    val db = Diagnostics.get(context)
+    val prefs = context.getSharedPreferences("fleet", Context.MODE_PRIVATE)
+    val config get() = JSONObject(prefs.getString("config", "{}")!!)
+    val policy get() = config.optJSONObject("policy") ?: JSONObject()
+    val paired get() = config.has("asset") && !prefs.getBoolean("revoked", false)
+    val enabled get() = prefs.getBoolean("enabled", false)
+    val queue by lazy { Outbox(this) }
+    val state = MutableStateFlow("")
+    private val keys by lazy { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }
+    private val alias = "message-hub-v1"
+
+    private fun publicKey(): String {
+        if (!keys.containsAlias(alias)) {
+            val generator = KeyPairGenerator.getInstance("EC", "AndroidKeyStore")
+            generator.initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                .setDigests(KeyProperties.DIGEST_SHA256).build())
+            generator.generateKeyPair()
+        }
+        return Base64.getEncoder().encodeToString(keys.getCertificate(alias).publicKey.encoded)
+    }
+
+    fun post(action: String, data: String = "{}", file: File? = null, checksum: String? = null): JSONObject {
+        val path = "/api/agent/$action"
+        val uid = db.installationId
+        val now = System.currentTimeMillis()
+        val nonce = UUID.randomUUID().toString().replace("-", "")
+        val bytes = data.toByteArray()
+        val hash = checksum ?: sha(bytes)
+        val signature = try {
+            Signature.getInstance("SHA256withECDSA").run {
+                initSign(keys.getKey(alias, null) as PrivateKey)
+                update(signedData(path, uid, now, nonce, hash))
+                Base64.getEncoder().encodeToString(sign())
+            }
+        } catch (e: Exception) { throw IOException("设备密钥不可用", e) }
+        val http = URL("https://$REPORT_HOST$path").openConnection() as HttpsURLConnection
+        try {
+            http.instanceFollowRedirects = false
+            http.connectTimeout = 10000
+            http.readTimeout = 30000
+            http.requestMethod = "POST"
+            http.doOutput = true
+            http.setRequestProperty("X-Install", uid)
+            http.setRequestProperty("X-Nonce", nonce)
+            http.setRequestProperty("X-Time", now.toString())
+            http.setRequestProperty("X-Signature", signature)
+            http.setRequestProperty("X-Sha256", hash)
+            http.setRequestProperty("Content-Type", if (file == null) "application/json" else "application/octet-stream")
+            http.setFixedLengthStreamingMode(file?.length() ?: bytes.size.toLong())
+            http.outputStream.use { out -> if (file == null) out.write(bytes) else file.inputStream().use { it.copyTo(out) } }
+            val code = http.responseCode
+            if (code == 403) prefs.edit { putBoolean("revoked", true); putBoolean("enabled", false) }
+            if (code != 200) throw IOException("HTTP $code")
+            return JSONObject(http.inputStream.bufferedReader().use { it.readText() })
+        } finally {
+            http.disconnect()
+        }
+    }
+
+    fun enable(value: Boolean) {
+        prefs.edit { putBoolean("enabled", value) }
+        val work = WorkManager.getInstance(context)
+        if (value) {
+            val job = PeriodicWorkRequestBuilder<AgentWorker>(15, TimeUnit.MINUTES)
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
+            work.enqueueUniquePeriodicWork("agent", ExistingPeriodicWorkPolicy.KEEP, job)
+        } else work.cancelUniqueWork("agent")
+        state.value = if (value) "正在连接" else "状态同步已暂停"
+    }
+
+    fun wifi() = context.getSystemService(ConnectivityManager::class.java)?.run {
+        getNetworkCapabilities(activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+    } ?: false
+
+    private fun register(): Boolean {
+        val info = JSONObject().put("pub", publicKey()).put("version", BuildConfig.VERSION_NAME)
+            .put("model", "${Build.MANUFACTURER} ${Build.MODEL}").put("os", Build.VERSION.RELEASE)
+        val result = post("register", info.toString())
+        prefs.edit { putString("config", result.toString()); putBoolean("revoked", false) }
+        return paired
+    }
+
+    @Synchronized fun sync(foreground: Boolean) {
+        if (!enabled) return
+        try {
+            if (!paired && !register()) {
+                state.value = "待管理员认领 · 10 分钟内有效"
+                return
+            }
+            val radio = if (context.allowed(READ_PHONE_STATE)) runCatching { context.readSims() }.getOrNull() else null
+            val sims = radio.orEmpty()
+            val seq = prefs.getLong("seq", 0) + 1
+            if (!prefs.edit().putLong("seq", seq).commit()) throw IOException("无法保存上报序号")
+            val access = if (Build.VERSION.SDK_INT >= 27) {
+                context.getSystemService(NotificationManager::class.java)?.isNotificationListenerAccessGranted(
+                    ComponentName(context, MessageListener::class.java)) == true
+            } else context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
+            val beat = queue.stats().put("seq",seq).put("version",BuildConfig.VERSION_NAME)
+                .put("policy",policy.optInt("version")).put("mode",if (foreground) "foreground" else "background")
+                .put("sms",context.allowed(READ_SMS) && context.allowed(RECEIVE_SMS)).put("notifications",access)
+                .put("listener",db.listening.value && access).put("recording",db.recording).put("sims",sims.size)
+                .put("previews",db.events().sumOf { it.previewBytes }).put("cleared",prefs.getLong("cleared",0))
+                .put("synced",prefs.getLong("synced",0)).put("error",prefs.getString("error",""))
+            val next = post("beat",beat.toString())
+            val rule = next.getJSONObject("policy")
+            require(rule.getInt("days") in 1..30 && rule.getInt("previewMiB") in 1..200 &&
+                rule.getInt("totalMiB") in 32..4096 && rule.getInt("previewMiB") <= rule.getInt("totalMiB"))
+            prefs.edit { putString("config", next.toString()) }
+            db.tidy(next.optLong("clearAt") > prefs.getLong("clearRequest",0))
+            prefs.edit { putLong("clearRequest",next.optLong("clearAt")) }
+            if (db.recording && radio != null) {
+                val slots = JSONObject()
+                for (sim in sims) if (sim.slot >= 0) slots.put(sim.slot.toString(),sim.id)
+                val version = runCatching { context.packageManager.getPackageInfo("com.google.android.apps.messaging",0).versionName }.getOrNull()
+                post("radio",JSONObject().put("observed",System.currentTimeMillis()).put("slots",slots)
+                    .put("messagesVersion",version.orEmpty()).toString())
+            }
+            queue.retry()
+            state.value = "已同步 · ${testTime(next.getLong("seen"))}"
+        } catch (e: Exception) {
+            state.value = when {
+                prefs.getBoolean("revoked",false) -> "凭据已停用或有冲突，请联系管理员"
+                e.message?.startsWith("HTTP ") == true -> "接入失败 · ${e.message}"
+                else -> "同步失败 · 检查网络和系统时间"
+            }
+        }
+    }
+
+    companion object {
+        private var instance: Agent? = null
+        @Synchronized fun get(context: Context) = instance ?: Agent(context.applicationContext).also { instance = it }
+    }
+}
+
+class AgentWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
+    override fun doWork(): Result {
+        Agent.get(applicationContext).sync(false)
+        return Result.success()
+    }
+}

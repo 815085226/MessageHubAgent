@@ -49,11 +49,11 @@ class SmsReceiver : BroadcastReceiver() {
 
 fun Context.snapshot() = try { readSims() } catch (_: RuntimeException) { emptyList<Sim>() }
 
-fun Context.readSms(): List<Sample> = buildList {
+fun Context.readSms(since: Long = 0): List<Sample> = buildList {
     contentResolver.query(Telephony.Sms.Inbox.CONTENT_URI,
-        arrayOf("_id", "date", "address", "body", "sub_id"), null, null, "date DESC, _id DESC")
+        arrayOf("_id", "date", "address", "body", "sub_id"), "date >= ?", arrayOf(since.toString()), "date DESC, _id DESC")
         ?.use { rows ->
-            while (size < 60 && rows.moveToNext()) {
+            while ((since > 0 || size < 60) && rows.moveToNext()) {
                 add(Sample("SMS 收件箱", rows.getLong(1), rows.getString(2).orEmpty(),
                     rows.getString(3).orEmpty(), rows.getString(4)?.toIntOrNull()?.takeIf { it >= 0 },
                     mapOf("id" to rows.getString(0))))
@@ -61,10 +61,10 @@ fun Context.readSms(): List<Sample> = buildList {
         }
 }
 
-fun Context.readMms(limit: Int = 15): List<Sample> = buildList {
+fun Context.readMms(limit: Int = 15, since: Long = 0): List<Sample> = buildList {
     contentResolver.query(Telephony.Mms.Inbox.CONTENT_URI,
-        arrayOf("_id", "date", "sub", "sub_id"), null, null, "date DESC, _id DESC")?.use { rows ->
-        while (size < limit && rows.moveToNext()) {
+        arrayOf("_id", "date", "sub", "sub_id"), "date >= ?", arrayOf((since / 1000).toString()), "date DESC, _id DESC")?.use { rows ->
+        while ((since > 0 || size < limit) && rows.moveToNext()) {
             val id = rows.getLong(0)
             val base = ContentUris.withAppendedId(Telephony.Mms.CONTENT_URI, id)
             var sender: String? = null
