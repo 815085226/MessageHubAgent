@@ -11,16 +11,19 @@ data class TestRound(
     val checks: SelfCheck
 ) {
     fun payload(deviceId: String, model: String, android: String, api: Int,
-                selected: Set<Int>, verified: Map<Int, String>, rcs: Map<Int, String>, note: String = ""): String {
+                selected: Set<Int>, verified: Map<Int, String>, rcs: Map<Int, String>, note: String = "",
+                receivers: Map<Int, String> = emptyMap(), preview: (Sample) -> ByteArray? = { it.image }): String {
         val rows = JSONArray()
         for ((index, sample) in samples.withIndex()) {
             if (index !in selected) continue
             require(sample.time in startedAt..through && sample.kind in testSources)
             val row = JSONObject().put("kind", sample.kind).put("time", sample.time)
                 .put("title", sample.title).put("body", sample.body)
-                .put("fields", JSONObject(sample.fields)).put("verified", verified[index] ?: "未核实")
+                .put("fields", JSONObject(sample.fields).apply {
+                    receivers[index]?.takeIf { it.matches(Regex("[+]?[0-9]{5,15}")) }?.let { put("verifiedReceiver", it) }
+                }).put("verified", verified[index] ?: "未核实")
             sample.sub?.let { row.put("subId", it) }
-            sample.image?.let { row.put("previewJpeg", Base64.getEncoder().encodeToString(it)) }
+            preview(sample)?.let { row.put("previewJpeg", Base64.getEncoder().encodeToString(it)) }
             rows.put(row)
         }
         val cards = sims.map { sim ->

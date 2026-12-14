@@ -1,12 +1,12 @@
-# Message Hub Agent 0.1.3
+# Message Hub Agent 0.1.4
 
-[下载真机测试包 MessageHub-Agent-v0.1.3.apk](https://github.com/815085226/MessageHubAgent/releases/download/v0.1.3/MessageHub-Agent-v0.1.3.apk)
+[下载真机测试包 MessageHub-Agent-v0.1.4.apk](https://github.com/815085226/MessageHubAgent/releases/download/v0.1.4/MessageHub-Agent-v0.1.4.apk)
 
-SHA-256 `8c50575c5fc0035cb7587c81f9d21a66d942eea92e6df88aaeb36188c71a9dc2`
+SHA-256 `e4b5bdd3bac05a748d5c32c045cfa045a49757ba1b1017d568733840d1b53bfa`
 
-Android 8.0 及以上的本地诊断应用。使用测试手机对比 SMS 广播、系统 SMS/MMS 收件箱与应用通知。发布包已内置 HTTPS 地址和报告专用 Token。安装后可在「设备」页点「发送脱敏报告」，无需填写服务器配置。只在用户主动发送时上传报告。
+Android 8.0 及以上的本地诊断应用。使用测试手机对比 SMS 广播、系统 SMS/MMS 收件箱与应用通知。公开 APK 只内置 HTTPS 地址，不内置共享报告令牌。v0.1.4 公开构建可直接在本地测试与导出脱敏报告。下文旧接口发送操作仅适用于单独配置报告凭据的内部构建。
 
-## SMS / RCS 原始测试
+## SMS // RCS 原始测试
 
 仅供授权测试设备使用。报告包含机型、SIM 号码、SubId、发件人或通知标题、样本正文、通知字段、实际读取的 JPEG 缩略图、自检和选填核实结果。服务器使用 HTTPS，SQLite 和下载的 JSON 保留原文。报告不会转发到 Telegram。
 
@@ -15,7 +15,7 @@ Android 8.0 及以上的本地诊断应用。使用测试手机对比 SMS 广播
 3. 点「预览本轮报告」自动刷新收件箱。按时间列出本轮 SMS 广播、SMS / MMS 收件箱和 Google 信息通知，排除 WhatsApp。默认勾选本轮所有样本，合并通知可能包含更早的消息。核对内容并排除无关样本，尤其是个人信息和验证码。需要时标记原应用的真实结果或填写漏采备注。
 4. 点「确认发送原始报告」，在[测试报告](https://sms-admin.gavinsilas.top/diagnostics)打开原始测试详情。发送后本轮结束，顶部记录开关保持不变。单次上限为 8 MiB，缩略图较多时请缩短测试轮次。
 
-默认脱敏发送与本地导出保持独立。App 不截取屏幕，不读取 Google 信息私有数据库。通知中的可读图片只保留缩略图。缺少通知无法证明进入垃圾箱或消息未送达。SubId 匹配使用预览时的活动订阅，测试中请勿换卡。
+默认脱敏发送与本地导出保持独立。App 不截取屏幕，不读取 Google 信息私有数据库。通知中的可读图片只保留缩略图。缺少通知无法证明进入垃圾箱或消息未送达。SMS 广播保留事件时订阅，收件箱标注读取时映射，候选号码须独立核实。
 
 ## 设备自检
 
@@ -36,13 +36,13 @@ Android 8.0 及以上的本地诊断应用。使用测试手机对比 SMS 广播
 6. 分别接收 Google 信息个人图片、商业卡片和 WhatsApp 图片。检查 MIME、图片数量和可读缩略图。通知更新会产生多条快照。Google 信息也接收 SMS，通知来源不能确定协议。通知没有提供媒体时本版无法还原图片。
 7. 保持记录开关开启，点「重新检查」后再点「发送脱敏报告」，按返回的报告编号到[测试报告](https://sms-admin.gavinsilas.top/diagnostics)核对。发送后可关闭记录。若关闭后再提交，后台会如实显示「记录已关闭」。也可选择「导出脱敏报告」保存本地 JSON。同一份 JSON 内可比较标识代号，跨报告代号不可比。报告保留时间、类型、统计及代号，排除正文、号码、标题、文件内容及原始通知标识。
 
-发送的脱敏报告还包括随机安装编号，可对照手机和后台的前 12 位。清除应用数据或重新安装会重新生成。相同安装编号和内容重复发送返回原报告编号。默认 Token 由测试机共享，可从 APK 提取，仅用于提交报告。请仅分发给授权测试人员。
+发送的脱敏报告还包括随机安装编号，可对照手机和后台的前 12 位。清除应用数据或重新安装会重新生成。相同安装编号和内容重复发送返回原报告编号。旧内部构建的 Token 由测试机共享，可从 APK 提取，仅用于提交报告。请仅分发给授权测试人员。
 
 开关只控制后续广播和通知的记录。应用私有目录保留最近 200 条快照及其可读缩略图。清空记录只删除这些快照，历史收件箱按权限从系统查询。系统服务未连接、应用被强制停止或消息应用未发通知时可能漏采。
 
 ## 本地构建
 
-本版使用 OpenJDK 25、Android SDK Platform 36 和 Build Tools 36.0.0。设置 ANDROID_HOME 或在本机 local.properties 中指定 sdk.dir。若需启用发送，在本机 `local.properties` 加入 `reportToken` 属性（64 位小写十六进制字符串）。服务器的 `SMSHUB_REPORT_TOKEN_SHA256` 使用该字符串的 SHA-256 十六进制摘要。未配置时本地构建只提供导出。切勿将 `local.properties` 提交到仓库。
+本版使用 OpenJDK 25、Android SDK Platform 36 和 Build Tools 36.0.0。设置 ANDROID_HOME 或在本机 local.properties 中指定 sdk.dir。仅限内部测试构建可通过本地 Gradle 属性 `localDiagnosticToken` 启用发送（64 位小写十六进制字符串）。服务器的 `SMSHUB_REPORT_TOKEN_SHA256` 使用该字符串的 SHA-256 十六进制摘要。未配置时本地构建只提供导出。切勿将 `local.properties` 提交到仓库。
 
 ```sh
 ./gradlew :app:testDebugUnitTest :app:assembleDebug

@@ -26,7 +26,10 @@ data class Sample(
     val body: String,
     val sub: Int? = null,
     val fields: Map<String, String> = emptyMap(),
-    val image: ByteArray? = null
+    val image: ByteArray? = null,
+    val eventId: Long? = null,
+    val previewBytes: Long = 0,
+    val parts: List<ImagePart> = emptyList()
 )
 
 fun Context.allowed(permission: String) =
@@ -75,10 +78,39 @@ class Diagnostics private constructor(context: Context) :
                 }
                 writableDatabase.insertOrThrow("events", null, row)
                 writableDatabase.execSQL("DELETE FROM events WHERE id <= (SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET 200)")
+                if (event.image != null) prune()
                 revision.value++
             } finally {
                 done()
             }
+        }
+    }
+
+    fun tidy(all: Boolean = false) {
+        worker.execute {
+            if (all) {
+                writableDatabase.execSQL("UPDATE events SET image=NULL WHERE image IS NOT NULL")
+                writableDatabase.execSQL("VACUUM")
+            } else prune()
+            revision.value++
+        }
+    }
+
+    private fun prune() {
+        val db = writableDatabase
+        db.execSQL("UPDATE events SET image=NULL WHERE image IS NOT NULL AND time < ?",
+            arrayOf(System.currentTimeMillis() - 3 * 86400000L))
+        val images = db.rawQuery("SELECT id,length(image) FROM events WHERE image IS NOT NULL ORDER BY id DESC", null)
+            .use { c -> buildList { while (c.moveToNext()) add(c.getLong(0) to c.getLong(1)) } }
+        val old = expiredPreviews(images, 50 * 1024 * 1024L)
+        if (old.isNotEmpty()) db.execSQL("UPDATE events SET image=NULL WHERE id IN (${old.joinToString()})")
+    }
+
+    fun thumbnail(sample: Sample): ByteArray? {
+        if (sample.previewBytes == 0L) return sample.image
+        return readableDatabase.rawQuery("SELECT image FROM events WHERE id=? AND time=?",
+            arrayOf(sample.eventId.toString(), sample.time.toString())).use {
+            if (it.moveToFirst() && !it.isNull(0)) it.getBlob(0) else null
         }
     }
 
@@ -90,7 +122,7 @@ class Diagnostics private constructor(context: Context) :
     }
 
     fun events(): List<Sample> = readableDatabase.rawQuery(
-        "SELECT kind,time,title,body,sub,fields,image FROM events ORDER BY id DESC", null
+        "SELECT kind,time,title,body,sub,fields,id,coalesce(length(image),0) FROM events ORDER BY id DESC", null
     ).use { cursor ->
         buildList {
             while (cursor.moveToNext()) {
@@ -98,7 +130,7 @@ class Diagnostics private constructor(context: Context) :
                 add(Sample(cursor.getString(0), cursor.getLong(1), cursor.getString(2),
                     cursor.getString(3), if (cursor.isNull(4)) null else cursor.getInt(4),
                     fields.keys().asSequence().associateWith { fields.getString(it) },
-                    if (cursor.isNull(6)) null else cursor.getBlob(6)))
+                    eventId = cursor.getLong(6), previewBytes = cursor.getLong(7)))
             }
         }
     }
@@ -142,7 +174,8 @@ fun Context.preview(uri: Uri): ByteArray? {
 
 // Aliases only correlate samples inside this export. No source strings or image data leave the device.
 fun report(sims: List<Sim>, samples: List<Sample>, api: Int, deviceId: String? = null,
-           selfCheck: SelfCheck? = null): String {
+           selfCheck: SelfCheck? = null,
+           hasImage: (Sample) -> Boolean = { it.image != null || it.previewBytes > 0L }): String {
     val aliases = mutableMapOf<Pair<String, String>, Int>()
     fun alias(key: String, value: String) = aliases.getOrPut(key to value) { aliases.size + 1 }
     val result = JSONObject().put("version", BuildConfig.VERSION_NAME).put("api", api)
@@ -152,7 +185,7 @@ fun report(sims: List<Sim>, samples: List<Sample>, api: Int, deviceId: String? =
     }))
     result.put("samples", JSONArray(samples.map { sample ->
         val row = JSONObject().put("kind", sample.kind).put("time", sample.time)
-            .put("bodyLength", sample.body.length).put("hasPreview", sample.image != null)
+            .put("bodyLength", sample.body.length).put("hasPreview", hasImage(sample))
         sample.sub?.let { row.put("subscriptionAlias", alias("sub", it.toString())) }
         val identifiers = JSONObject()
         for ((key, value) in sample.fields) {

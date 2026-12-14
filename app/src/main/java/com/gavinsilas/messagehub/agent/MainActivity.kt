@@ -7,7 +7,6 @@ import androidx.core.app.NotificationManagerCompat
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.PowerManager
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -20,7 +19,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -33,7 +31,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,6 +55,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        db.tidy()
         refresh++
     }
 
@@ -87,6 +85,7 @@ class MainActivity : ComponentActivity() {
         var tab by rememberSaveable { mutableIntStateOf(0) }
         var active by remember { mutableStateOf(db.recording) }
         var sims by remember { mutableStateOf(emptyList<Sim>()) }
+        var mmsLimit by remember { mutableIntStateOf(15) }
         var history by remember { mutableStateOf(emptyList<Sample>()) }
         var events by remember { mutableStateOf(emptyList<Sample>()) }
         var errors by remember { mutableStateOf(emptyList<String>()) }
@@ -146,29 +145,32 @@ class MainActivity : ComponentActivity() {
             sims = withContext(Dispatchers.IO) { read("SIM") { readSims() } }
             history = withContext(Dispatchers.IO) {
                 if (allowed(READ_SMS)) {
-                    (read("短信") { readSms() } + read("彩信") { readMms() }).sortedByDescending { it.time }
+                    (read("短信") { readSms() } + read("彩信") { readMms(mmsLimit) }).map { it.observed(sims, System.currentTimeMillis(), false) }.sortedByDescending { it.time }
                 } else emptyList()
             }
             errors = issues
             if (preparing) {
                 val latest = withContext(Dispatchers.IO) { db.events() }
                 val end = System.currentTimeMillis()
-                preview = TestRound(testStart, end, sims, testSamples(latest + history, testStart, end),
+                preview = TestRound(testStart, end, sims, testSamples(latest + history.filter { it.kind == "SMS 收件箱" } +
+                    history.filter { it.kind == "MMS 收件箱" }.take(15), testStart, end),
                     checks.copy(listener = notificationAccess && connected, readOk = issues.isEmpty()))
                 preparing = false
             }
             busy = false
         }
+        val reportHistory = remember(history) { history.filter { it.kind == "SMS 收件箱" } +
+            history.filter { it.kind == "MMS 收件箱" }.take(15) }
         LaunchedEffect(revision) {
             events = withContext(Dispatchers.IO) { db.events() }
         }
         LaunchedEffect(destination) {
             val uri = destination ?: return@LaunchedEffect
-            val samples = events + history
+            val samples = events + reportHistory
             val message = try {
                 withContext(Dispatchers.IO) {
                     val stream = contentResolver.openOutputStream(uri) ?: throw IOException()
-                    stream.bufferedWriter().use { it.write(report(sims, samples, Build.VERSION.SDK_INT, selfCheck = checks)) }
+                    stream.bufferedWriter().use { it.write(report(sims, samples, Build.VERSION.SDK_INT, selfCheck = checks, hasImage = { reportPreview(it) != null })) }
                 }
                 "已导出 ${samples.size} 条诊断样本"
             } catch (_: IOException) {
@@ -216,7 +218,8 @@ class MainActivity : ComponentActivity() {
                                     else -> Muted
                                 }, fontWeight = FontWeight.Bold)
                             }
-                            Hint("安装编号 ${db.installationId.take(12)} · 诊断权限 ${checks.granted}/5")
+                            Text(db.installationId.take(12).chunked(4).joinToString(" "), style = MaterialTheme.typography.headlineMedium)
+                            Hint("安装编号前 12 位 · 诊断权限 ${checks.granted}/5")
                             LinearProgressIndicator(progress = { checks.granted / 5f }, modifier = Modifier.fillMaxWidth())
                             CheckRow("诊断记录", active, "已开启", "已关闭 · 使用顶部开关")
                             CheckRow("通知监听", checks.listener, "已连接",
@@ -240,7 +243,7 @@ class MainActivity : ComponentActivity() {
                             }) { Text(if (checking) "检查中…" else "重新检查") }
                         }
                     }
-                    if (BuildConfig.REPORT_TOKEN.isNotEmpty()) item {
+                    item {
                         Panel {
                             Heading("SMS / RCS 原始测试")
                             Hint("仅在授权测试机使用。按样本时间筛选本轮短信、彩信和 Google 信息，确认后发送号码、正文、诊断字段和可读缩略图。")
@@ -326,6 +329,10 @@ class MainActivity : ComponentActivity() {
                     item {
                         Panel {
                             Heading("本机记录 · ${events.size} / 200")
+                            val bytes = events.sumOf { it.previewBytes }
+                            Hint("可释放预览 $bytes B · 最多 3 天或 50 MiB。不会删除系统消息和导出文件。")
+                            TextButton(enabled = bytes > 0, onClick = { db.tidy(all = true) }) { Text("仅清理预览") }
+                            ManualFile()
                             Hint("保留最近 200 条广播和通知快照，含可读取的图片缩略图。短信和 MMS 收件箱单独读取。")
                             Hint("报告含自检结果、时间、来源、长度和本次报告的标识代号，排除号码、正文、标题、Token 和图片。")
                             if (BuildConfig.REPORT_TOKEN.isNotEmpty()) {
@@ -333,12 +340,12 @@ class MainActivity : ComponentActivity() {
                                 Button(enabled = !sending && !checking && !busy, onClick = {
                                     sending = true
                                     receipt = ""
-                                    val samples = events + history
+                                    val samples = events + reportHistory
                                     val cards = sims
                                     scope.launch {
                                         try {
                                             val id = withContext(Dispatchers.IO) {
-                                                sendReport(report(cards, samples, Build.VERSION.SDK_INT, db.installationId, checks))
+                                                sendReport(report(cards, samples, Build.VERSION.SDK_INT, db.installationId, checks) { reportPreview(it) != null })
                                             }
                                             receipt = "已发送 ${samples.size} 条样本 · 报告 #$id"
                                         } catch (e: IOException) {
@@ -349,7 +356,7 @@ class MainActivity : ComponentActivity() {
                                             sending = false
                                         }
                                     }
-                                }) { Text(if (sending) "发送中…" else "发送脱敏报告（${events.size + history.size} 条）") }
+                                }) { Text(if (sending) "发送中…" else "发送脱敏报告（${events.size + reportHistory.size} 条）") }
                                 if (receipt.isNotEmpty()) Hint(receipt)
                             }
                             OutlinedButton(enabled = !busy && !checking && destination == null, onClick = {
@@ -361,8 +368,8 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                1 -> Feed(events.filter { it.kind == "SMS 广播" }, history, sims, false, active) { refresh++ }
-                2 -> Feed(events.filterNot { it.kind == "SMS 广播" }, emptyList(), sims, true, active) { refresh++ }
+                1 -> Feed(events.filter { it.kind == "SMS 广播" }, history, false, active, { mmsLimit += 15; refresh++ }) { refresh++ }
+                2 -> Feed(events.filterNot { it.kind == "SMS 广播" }, emptyList(), true, active) { refresh++ }
             }
         }
         preview?.let { round ->
@@ -419,8 +426,8 @@ private fun Permission(label: String, granted: Boolean, open: () -> Unit) {
 }
 
 @Composable
-private fun Feed(events: List<Sample>, history: List<Sample>, sims: List<Sim>, notifications: Boolean,
-                 active: Boolean, refresh: () -> Unit) {
+private fun Feed(events: List<Sample>, history: List<Sample>, notifications: Boolean,
+                 active: Boolean, more: () -> Unit = {}, refresh: () -> Unit) {
     val options = if (notifications) listOf("全部", "Google 信息", "WhatsApp", "WhatsApp Business")
         else listOf("全部", "SMS 广播", "SMS 收件箱", "MMS 收件箱")
     var filter by rememberSaveable(notifications) { mutableIntStateOf(0) }
@@ -437,11 +444,12 @@ private fun Feed(events: List<Sample>, history: List<Sample>, sims: List<Sim>, n
         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Hint("${samples.size} 条样本 · " + if (active) "记录中" else "已暂停")
             Spacer(Modifier.weight(1f))
+            if (!notifications && options[filter] == "MMS 收件箱") TextButton(onClick = more) { Text("更早彩信") }
             if (!notifications) TextButton(onClick = refresh) { Text("刷新收件箱") }
         }
         val tip = if (notifications)
             "每次通知更新单独记录。Google 信息的通知无法单独确认 RCS，WhatsApp 接收账号待核对。"
-        else "最近 60 条 SMS 和 15 条 MMS。广播与收件箱分开核对，进垃圾箱情况需在原应用确认。"
+        else "报告默认取最近 60 条 SMS 和 15 条 MMS。广播与收件箱分开核对，进垃圾箱情况需在原应用确认。"
         Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { Hint(tip) }
         key(filter) {
             LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -452,14 +460,14 @@ private fun Feed(events: List<Sample>, history: List<Sample>, sims: List<Sim>, n
                             else "在设备页检查短信权限。开启记录后接收测试短信，或刷新读取历史记录。")
                     }
                 }
-                items(samples) { sample -> SampleCard(sample, sims) }
+                items(samples, key = { "${it.kind}:${it.eventId ?: it.fields["id"]}" }) { sample -> SampleCard(sample) }
             }
         }
     }
 }
 
 @Composable
-internal fun SampleCard(sample: Sample, sims: List<Sim>) {
+internal fun SampleCard(sample: Sample) {
     var expanded by remember(sample) { mutableStateOf(false) }
     val time = remember(sample.time) {
         SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date(sample.time))
@@ -471,16 +479,15 @@ internal fun SampleCard(sample: Sample, sims: List<Sim>) {
         }
         Heading(sample.title.ifBlank { "无标题或发件人" })
         if (sample.kind.startsWith("SMS") || sample.kind.startsWith("MMS")) {
-            val match = sims.find { it.id == sample.sub }
-            Hint("SubId ${sample.sub ?: "未知"}" + if (match != null)
-                " · 当前 SIM${match.slot + 1}  ${match.number}" else " · 当前无匹配订阅")
+            Hint("SubId ${sample.sub ?: "未知"} · ${sample.fields["slotEvidence"] ?: "历史快照缺失"}")
+            sample.fields["numberCandidate"]?.let { Hint("系统候选 $it · 未核实") }
+            sample.fields["recipientStatus"]?.let { Hint("收件地址 · $it") }
         }
+        sample.fields["protocolEvidence"]?.let { Hint("协议 · $it") }
         Text(sample.body.ifBlank { "未取得正文" }, maxLines = if (expanded) Int.MAX_VALUE else 4,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-        sample.image?.let { data ->
-            val preview = remember(data) { BitmapFactory.decodeByteArray(data, 0, data.size)?.asImageBitmap() }
-            if (preview != null) Image(preview, "图片缩略图", Modifier.fillMaxWidth().heightIn(max = 220.dp))
-        }
+        if (sample.previewBytes > 0 || sample.image != null) SampleImage(sample)
+        for (part in sample.parts) key(part.id) { SampleImage(sample, part) }
         if (expanded) {
             HorizontalDivider()
             SelectionContainer {

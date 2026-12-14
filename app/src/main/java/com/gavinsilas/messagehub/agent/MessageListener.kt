@@ -28,7 +28,12 @@ class MessageListener : NotificationListenerService() {
             "com.whatsapp.w4b" -> "WhatsApp Business"
             else -> return
         }
-        db.capture { snapshot(sbn, kind) }
+        val at = System.currentTimeMillis()
+        val sims = if (kind == "Google 信息") snapshot() else emptyList()
+        db.capture {
+            val item = snapshot(sbn, kind)
+            if (kind == "Google 信息") item.observed(sims, at, true) else item
+        }
     }
 
     @Suppress("DEPRECATION")

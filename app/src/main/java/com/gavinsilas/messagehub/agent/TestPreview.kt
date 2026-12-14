@@ -42,6 +42,8 @@ private fun Choice(label: String, value: String?, options: List<String>, enabled
 fun TestPreview(round: TestRound, deviceId: String, onClose: () -> Unit, sent: (Long, Int) -> Unit) {
     val scope = rememberCoroutineScope()
     var selected by remember { mutableStateOf(round.samples.indices.toSet()) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var receivers by remember { mutableStateOf(emptyMap<Int, String>()) }
     var verified by remember { mutableStateOf(emptyMap<Int, String>()) }
     var rcs by remember { mutableStateOf(emptyMap<Int, String>()) }
     var note by remember { mutableStateOf("") }
@@ -51,7 +53,7 @@ fun TestPreview(round: TestRound, deviceId: String, onClose: () -> Unit, sent: (
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.safeDrawingPadding().padding(14.dp)) {
                 Text("原始报告 · ${selected.size} / ${round.samples.size} 条", style = MaterialTheme.typography.titleLarge)
-                Text("发送到 $REPORT_HOST，包含 SIM 号码、原文、诊断字段和缩略图。合并通知可能含早前消息，请取消勾选无关记录。",
+                Text("发送到 $REPORT_HOST，包含 SIM 号码、原文、诊断字段和每条首张可读缩略图。合并通知可能含早前消息，请取消勾选无关记录。",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 LazyColumn(Modifier.weight(1f)) {
                     item {
@@ -85,13 +87,19 @@ fun TestPreview(round: TestRound, deviceId: String, onClose: () -> Unit, sent: (
                                 verified = verified + (index to it)
                             }
                         }
-                        SampleCard(sample, round.sims)
+                        OutlinedTextField(value = receivers[index].orEmpty(), singleLine = true,
+                            enabled = !sending && index in selected, modifier = Modifier.fillMaxWidth(),
+                            label = { Text("实收号码 · 5 至 15 位数字，可留空") },
+                            onValueChange = { if (it.matches(Regex("[+]?[0-9]{0,15}"))) receivers = receivers + (index to it) })
+                        SampleCard(sample)
                     }
                 }
+                if (BuildConfig.REPORT_TOKEN.isBlank()) Text("本地测试版 · 原始报告仅预览")
                 if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(enabled = !sending, onClick = onClose) { Text("返回") }
-                    Button(modifier = Modifier.weight(1f), enabled = !sending && (selected.isNotEmpty() || round.samples.isEmpty()),
+                    Button(modifier = Modifier.weight(1f), enabled = BuildConfig.REPORT_TOKEN.isNotBlank() && !sending && (selected.isNotEmpty() || round.samples.isEmpty()) &&
+                            selected.all { receivers[it].isNullOrBlank() || receivers[it]!!.matches(Regex("[+]?[0-9]{5,15}")) },
                         onClick = {
                             val rows = selected
                             val notes = verified
@@ -103,7 +111,8 @@ fun TestPreview(round: TestRound, deviceId: String, onClose: () -> Unit, sent: (
                                 try {
                                     val id = withContext(Dispatchers.IO) {
                                         val body = round.payload(deviceId, "${Build.MANUFACTURER} ${Build.MODEL}",
-                                            Build.VERSION.RELEASE, Build.VERSION.SDK_INT, rows, notes, states, observation)
+                                            Build.VERSION.RELEASE, Build.VERSION.SDK_INT, rows, notes, states, observation,
+                                            receivers, context::reportPreview)
                                         if (body.toByteArray().size > 8 * 1024 * 1024) throw IOException("HTTP 413")
                                         sendTestReport(body)
                                     }

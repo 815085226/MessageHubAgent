@@ -1,13 +1,10 @@
-import java.util.Properties
-
 plugins {
     id("com.android.application") version "9.0.1"
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
 }
 
-val localProperties = Properties()
-rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { localProperties.load(it) }
-val reportToken = localProperties.getProperty("reportToken", "")
+// Public releases have no shared credential. Only local diagnostic builds can opt in.
+val reportToken = providers.gradleProperty("localDiagnosticToken").orNull.orEmpty()
 
 android {
     namespace = "com.gavinsilas.messagehub.agent"
@@ -17,8 +14,8 @@ android {
         applicationId = "com.gavinsilas.messagehub.agent"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.1.3"
+        versionCode = 5
+        versionName = "0.1.4"
         buildConfigField("String", "REPORT_TOKEN", "\"$reportToken\"")
     }
 
