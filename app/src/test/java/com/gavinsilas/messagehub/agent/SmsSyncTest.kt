@@ -9,6 +9,17 @@ class SmsSyncTest {
     private val msg = Sample("SMS 收件箱", 200, "sender", "hello", 11, mapOf("id" to "25","private" to "skip"))
     private val sim = Sim(11,0,"carrier","15550009999")
 
+    @Test fun syncFollowsEnrollmentAndDevicePause() {
+        assertEquals("off", smsMode(enabled = true, paired = false, confirmed = true, canRead = true))
+        assertEquals("on", smsMode(enabled = true, paired = true, confirmed = true, canRead = true))
+        assertEquals("off", smsMode(enabled = false, paired = true, confirmed = true, canRead = true))
+    }
+
+    @Test fun missingPermissionOrUnconfirmedScopeStopsUpload() {
+        assertEquals("permission", smsMode(enabled = true, paired = true, confirmed = true, canRead = false))
+        assertEquals("off", smsMode(enabled = true, paired = true, confirmed = false, canRead = true))
+    }
+
     @Test fun onlyNewInboxRows() {
         assertNull(smsEntry(msg,listOf(sim),0,300))
         assertNull(smsEntry(msg,listOf(sim),201,300))

@@ -70,7 +70,6 @@ fun Monitor(agent: Agent, online: Boolean, radioPermission: Boolean, refresh: In
 @Composable
 fun DeviceLink(agent: Agent, change: () -> Unit) {
     val state by agent.state.collectAsState()
-    val automatic by agent.sms.automatic.collectAsState()
     val smsStatus by agent.sms.status.collectAsState()
     val cfg = agent.config
     val scope = rememberCoroutineScope()
@@ -101,16 +100,13 @@ fun DeviceLink(agent: Agent, change: () -> Unit) {
         Text(if (agent.policy.optBoolean("rack")) "前台值守 · 目标 60 秒" else "普通模式 · 约 15 分钟")
         if (cfg.has("seen")) Text("最后心跳 ${testTime(cfg.getLong("seen"))}")
     }
-    Row(Modifier.fillMaxWidth(),verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-        Text("自动同步新增 SMS",modifier = Modifier.weight(1f))
-        Switch(checked = automatic, onCheckedChange = { agent.sms.choose(it); change() })
-    }
-    Text("登记后由管理员认领。认领并授权读取短信后，此开关会将新增普通短信的正文、发件人、时间及订阅信息发送到 $REPORT_HOST。关闭后不上传，重新开启只同步此后收到的短信。RCS、通知和图片仍需人工审核。",
+    Text("新增 SMS 自动同步", style = MaterialTheme.typography.titleMedium)
+    Text("开启设备同步、完成认领并授权读取短信后，新增普通短信的正文、发件人、时间和订阅信息会自动发送到 $REPORT_HOST。暂停设备同步后停止上传，恢复时只同步新收到的短信。RCS、通知和图片仍需人工审核。",
         style = MaterialTheme.typography.bodySmall)
-    if (automatic && agent.paired && agent.enabled && !agent.prefs.getBoolean("smsScopeShown",false)) {
+    if (agent.paired && agent.enabled && !agent.sms.scopeConfirmed) {
         Button(onClick = { agent.enable(true); change() }) { Text("确认同步范围并继续") }
     }
-    if (automatic && smsStatus.isNotBlank()) Text(smsStatus,style = MaterialTheme.typography.bodySmall)
+    if (agent.sms.active && smsStatus.isNotBlank()) Text(smsStatus, style = MaterialTheme.typography.bodySmall)
     if (state.isNotBlank()) Text(state)
     if (agent.paired) {
         val policy = agent.policy

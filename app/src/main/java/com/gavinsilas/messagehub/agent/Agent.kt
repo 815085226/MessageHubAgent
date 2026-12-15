@@ -91,7 +91,13 @@ class Agent(val context: Context) {
     }
 
     fun enable(value: Boolean) {
-        prefs.edit { putBoolean("enabled", value); if (value) putBoolean("smsScopeShown",true) }
+        prefs.edit {
+            putBoolean("enabled", value)
+            if (value) {
+                putBoolean("smsScopeShown", true)
+                remove("autoSms")
+            }
+        }
         sms.boundary()
         val work = WorkManager.getInstance(context)
         if (value) {

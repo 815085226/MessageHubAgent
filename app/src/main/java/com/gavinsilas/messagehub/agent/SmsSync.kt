@@ -32,30 +32,24 @@ fun smsReceiptMatches(rows: JSONArray, response: JSONObject): Boolean {
         (0 until rows.length()).all { ids.optLong(it) == rows.getJSONObject(it).getLong("row") }
 }
 
+internal fun smsMode(enabled: Boolean, paired: Boolean, confirmed: Boolean, canRead: Boolean): String = when {
+    !enabled || !paired || !confirmed -> "off"
+    !canRead -> "permission"
+    else -> "on"
+}
+
 class SmsSync(private val agent: Agent) {
     private val prefs = agent.prefs
-    val automatic = MutableStateFlow(prefs.getBoolean("autoSms", true))
     val status = MutableStateFlow("")
-    private val granted get() = agent.context.allowed(READ_SMS)
-    private val ready get() = agent.enabled && agent.paired && automatic.value &&
-        prefs.getBoolean("smsScopeShown", false)
-    val active get() = ready && granted
-    val mode get() = when {
-        !ready -> "off"
-        !granted -> "permission"
-        else -> "on"
-    }
-
-    fun choose(value: Boolean) {
-        prefs.edit { putBoolean("autoSms", value) }
-        automatic.value = value
-        boundary()
-    }
+    // A previous opt-out requires confirmation before the first upload after an upgrade.
+    val scopeConfirmed get() = prefs.getBoolean("smsScopeShown", false) && prefs.getBoolean("autoSms", true)
+    val mode get() = smsMode(agent.enabled, agent.paired, scopeConfirmed, agent.context.allowed(READ_SMS))
+    val active get() = mode == "on"
 
     @Synchronized fun boundary() {
         if (!active) {
             prefs.edit { remove("smsStart"); remove("smsThrough"); remove("smsSeen") }
-            status.value = if (ready) "等待读取短信权限" else ""
+            status.value = ""
         } else if (!prefs.contains("smsStart")) {
             prefs.edit { putLong("smsStart",System.currentTimeMillis()) }
             status.value = "已开启 · 只同步此后收到的普通短信"

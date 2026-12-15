@@ -213,9 +213,13 @@ class MainActivity : ComponentActivity() {
                     }, colors = SwitchDefaults.colors(checkedTrackColor = Mint, checkedThumbColor = Ink))
                 }
             }
-            val smsAuto by agent.sms.automatic.collectAsState()
-            if (smsAuto && agent.enabled && agent.paired) {
-                Text(if (agent.sms.active) "新增 SMS 自动同步至 $REPORT_HOST" else "SMS 同步待确认或授权",
+            if (agent.enabled && agent.paired) {
+                val smsSummary = when (agent.sms.mode) {
+                    "on" -> "新增 SMS 自动同步至 $REPORT_HOST"
+                    "permission" -> "SMS 同步待授权 · 请在设备页允许读取短信"
+                    else -> "SMS 同步待确认 · 请在设备页确认同步范围"
+                }
+                Text(smsSummary,
                     Modifier.fillMaxWidth().background(Mint).padding(horizontal=16.dp, vertical=6.dp),
                     color = Ink,fontSize=12.sp)
             }
