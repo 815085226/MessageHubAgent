@@ -62,12 +62,13 @@ class Diagnostics private constructor(private val context: Context) :
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 
-    fun capture(done: () -> Unit = {}, sample: () -> Sample) {
+    fun capture(done: () -> Unit = {}, onReceive: () -> Unit = {}, sample: () -> Sample) {
         worker.execute {
             try {
+                onReceive()
                 if (!recording) return@execute
                 val received = sample()
-                val event = received.copy(fields = received.fields + ("eventKey" to UUID.randomUUID().toString()))
+                val event = received.copy(fields = received.fields + ("eventKey" to (received.fields["eventKey"] ?: UUID.randomUUID().toString())))
                 val row = ContentValues().apply {
                     put("kind", event.kind)
                     put("time", event.time)

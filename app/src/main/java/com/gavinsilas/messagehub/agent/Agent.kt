@@ -35,6 +35,7 @@ class Agent(val context: Context) {
     val paired get() = config.has("asset") && !prefs.getBoolean("revoked", false)
     val enabled get() = prefs.getBoolean("enabled", false)
     val sms by lazy { SmsSync(this) }
+    val rich by lazy { RichSync(this) }
     val journal by lazy { RadioJournal(prefs) }
     val queue by lazy { Outbox(this) }
     val state = MutableStateFlow("")
@@ -90,6 +91,11 @@ class Agent(val context: Context) {
         }
     }
 
+    fun authorizeCollection() {
+        prefs.edit { putBoolean("richScope", true) }
+        enable(true)
+    }
+
     fun enable(value: Boolean) {
         prefs.edit {
             putBoolean("enabled", value)
@@ -98,7 +104,7 @@ class Agent(val context: Context) {
                 remove("autoSms")
             }
         }
-        sms.boundary()
+        sms.boundary(); rich.boundary()
         val work = WorkManager.getInstance(context)
         if (value) {
             val job = PeriodicWorkRequestBuilder<AgentWorker>(15, TimeUnit.MINUTES)
@@ -132,7 +138,7 @@ class Agent(val context: Context) {
                 state.value = "待管理员认领 · 有效至 ${testTime(config.getLong("expires"))}"
                 return
             }
-            sms.boundary()
+            sms.boundary(); rich.boundary()
             val radio = if (context.allowed(READ_PHONE_STATE)) runCatching { context.readSims() }.getOrNull() else null
             val sims = radio.orEmpty()
             if ((db.recording || sms.active) && radio != null) journal.remember(radio,System.currentTimeMillis())
@@ -144,6 +150,8 @@ class Agent(val context: Context) {
             } else context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
             val beat = queue.stats().put("seq",seq).put("version",BuildConfig.VERSION_NAME)
                 .put("policy",policy.optInt("version")).put("mode",if (foreground) "foreground" else "background")
+                .put("richSync",rich.mode).put("autoPending",rich.count())
+                .put("lastRichSync",prefs.getLong("lastRichSync",0)).put("autoError",prefs.getString("autoError",""))
                 .put("smsSync",sms.mode).put("lastSmsSync",prefs.getLong("smsThrough",0))
                 .put("sms",context.allowed(READ_SMS) && context.allowed(RECEIVE_SMS)).put("notifications",access)
                 .put("listener",db.listening.value && access).put("recording",db.recording).put("sims",sims.size)
@@ -162,6 +170,7 @@ class Agent(val context: Context) {
             if (enabled) {
                 flushRadio()
                 sms.upload(sims)
+                rich.upload(sims)
                 queue.retry()
             }
             state.value = "心跳成功 · ${testTime(next.getLong("seen"))}"

@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
         screenActive = true
         db.tidy()
         agent.sms.boundary()
+        agent.rich.boundary()
         refresh++
     }
 
@@ -117,7 +118,7 @@ class MainActivity : ComponentActivity() {
         val permissions = remember(refresh) {
             setOf(READ_PHONE_STATE, READ_PHONE_NUMBERS, READ_SMS, RECEIVE_SMS).filter { allowed(it) }
         }
-        val linkState by agent.state.collectAsState()
+        val linkState = agent.state.collectAsState().value
         key(agent.enabled) { Monitor(agent, screenActive, READ_PHONE_STATE in permissions, refresh, active) }
         val notificationAccess = remember(refresh) {
             if (Build.VERSION.SDK_INT >= 27) {
@@ -140,6 +141,10 @@ class MainActivity : ComponentActivity() {
         )
         val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             refresh++
+        }
+        val enrollment = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            refresh++
+            if (!notificationAccess) openSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
         }
         val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
             destination = it
@@ -215,7 +220,11 @@ class MainActivity : ComponentActivity() {
             }
             if (agent.enabled && agent.paired) {
                 val smsSummary = when (agent.sms.mode) {
-                    "on" -> "新增 SMS 自动同步至 $REPORT_HOST"
+                    "on" -> when {
+                        !agent.rich.confirmed -> "SMS 同步已开启 · 通知与图片待授权"
+                        !notificationAccess || !connected -> "SMS 与彩信自动同步 · 通知监听未连接"
+                        else -> "SMS、Google 信息通知与彩信图片同步至 $REPORT_HOST"
+                    }
                     "permission" -> "SMS 同步待授权 · 请在设备页允许读取短信"
                     else -> "SMS 同步待确认 · 请在设备页确认同步范围"
                 }
@@ -233,22 +242,35 @@ class MainActivity : ComponentActivity() {
                 0 -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     item {
                         Panel {
-                            val status = if (busy) "读取中…" else checks.status(sims)
+                            val status = when {
+                                busy -> "读取中…"
+                                !agent.rich.confirmed || !agent.sms.scopeConfirmed -> "待授权接入"
+                                !agent.enabled -> "已暂停"
+                                !agent.paired -> "待认领"
+                                !checks.readSms || !checks.receiveSms || !checks.phoneState -> "缺少短信或电话权限"
+                                !checks.listener -> "通知待连接"
+                                sims.isEmpty() -> "未读到 SIM"
+                                else -> "已就绪"
+                            }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Heading("设备自检")
                                 Spacer(Modifier.weight(1f))
-                                Text("采集 · $status", color = when (status) {
+                                Text("同步 · $status", color = when (status) {
                                     "已就绪" -> Accent
-                                    "未就绪" -> Color(0xFFAA4026)
+                                    "缺少短信或电话权限" -> Color(0xFFAA4026)
                                     else -> Muted
                                 }, fontWeight = FontWeight.Bold)
                             }
                             Text(db.installationId.take(12).chunked(4).joinToString(" "), style = MaterialTheme.typography.headlineMedium)
                             Hint("安装编号前 12 位 · 诊断权限 ${checks.granted}/5")
-                            DeviceLink(agent) { refresh++ }
+                            DeviceLink(agent, authorize = {
+                                agent.authorizeCollection()
+                                refresh++
+                                enrollment.launch(arrayOf(READ_SMS, RECEIVE_SMS, READ_PHONE_STATE, READ_PHONE_NUMBERS))
+                            }) { refresh++ }
                             HorizontalDivider()
                             LinearProgressIndicator(progress = { checks.granted / 5f }, modifier = Modifier.fillMaxWidth())
-                            CheckRow("诊断记录", active, "已开启", "已关闭 · 使用顶部开关")
+                            Hint("本机诊断记录可选，自动同步和号码核验无需开启诊断或提交报告。")
                             CheckRow("通知监听", checks.listener, "已连接",
                                 if (notificationAccess) "已授权 · 等待连接" else "未授权")
                             HorizontalDivider()
@@ -316,7 +338,7 @@ class MainActivity : ComponentActivity() {
                                     Text("检查通知使用权设置")
                                 }
                             }
-                            Hint("若系统未弹出授权窗口，请到应用设置检查。通知使用权只用于 Google 信息和 WhatsApp 系列通知。")
+                            Hint("若系统未弹出授权窗口，请到应用设置检查。Google 信息的消息通知用于自动同步。WhatsApp 通知仅在开启本机诊断时记录。")
                             TextButton(onClick = { openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS) }) {
                                 Text("打开应用设置")
                             }

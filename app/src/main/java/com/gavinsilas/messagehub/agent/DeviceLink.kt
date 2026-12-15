@@ -68,9 +68,10 @@ fun Monitor(agent: Agent, online: Boolean, radioPermission: Boolean, refresh: In
 }
 
 @Composable
-fun DeviceLink(agent: Agent, change: () -> Unit) {
+fun DeviceLink(agent: Agent, authorize: () -> Unit, change: () -> Unit) {
     val state by agent.state.collectAsState()
     val smsStatus by agent.sms.status.collectAsState()
+    val richStatus by agent.rich.status.collectAsState()
     val cfg = agent.config
     val scope = rememberCoroutineScope()
     var stats by remember { mutableStateOf(org.json.JSONObject()) }
@@ -100,12 +101,16 @@ fun DeviceLink(agent: Agent, change: () -> Unit) {
         Text(if (agent.policy.optBoolean("rack")) "前台值守 · 目标 60 秒" else "普通模式 · 约 15 分钟")
         if (cfg.has("seen")) Text("最后心跳 ${testTime(cfg.getLong("seen"))}")
     }
-    Text("新增 SMS 自动同步", style = MaterialTheme.typography.titleMedium)
-    Text("开启设备同步、完成认领并授权读取短信后，新增普通短信的正文、发件人、时间和订阅信息会自动发送到 $REPORT_HOST。暂停设备同步后停止上传，恢复时只同步新收到的短信。RCS、通知和图片仍需人工审核。",
+    val needsScope = !agent.rich.confirmed || !agent.sms.scopeConfirmed
+    Text("新增消息自动同步",style = MaterialTheme.typography.titleMedium)
+    Text("仅限已授权的测试手机。认领后，新增 SMS、核验短信到达信息、Google 信息的消息通知、系统 MMS 正文和可读图片将自动上传至 $REPORT_HOST，包括发件人、接收时间和卡槽信息。可能包含普通彩信和敏感短信。WhatsApp 不自动上传。",
         style = MaterialTheme.typography.bodySmall)
-    if (agent.paired && agent.enabled && !agent.sms.scopeConfirmed) {
-        Button(onClick = { agent.enable(true); change() }) { Text("确认同步范围并继续") }
-    }
+    Text("可随时暂停同步，恢复后只采集新消息。协议或号码不确定时后台会标为待核实。",
+        style = MaterialTheme.typography.bodySmall)
+    if (needsScope) Button(onClick = authorize) { Text("授权并接入") }
+    else if (agent.enabled && agent.paired) Text("日常收信和核验无需提交报告。自动上传的图片仅从系统彩信收件箱读取，确认上传前请保留原件。",
+        style = MaterialTheme.typography.bodySmall)
+    if (agent.rich.start>0 && richStatus.isNotBlank()) Text(richStatus,style = MaterialTheme.typography.bodySmall)
     if (agent.sms.active && smsStatus.isNotBlank()) Text(smsStatus, style = MaterialTheme.typography.bodySmall)
     if (state.isNotBlank()) Text(state)
     if (agent.paired) {
@@ -130,8 +135,8 @@ fun DeviceLink(agent: Agent, change: () -> Unit) {
     }
     if (agent.prefs.contains("lastReport")) Text("最后完成 #${agent.prefs.getLong("lastReport",0)}")
     Row {
-        Button(onClick = { agent.enable(!agent.enabled); change() }) {
-            Text(if (agent.enabled) "暂停同步" else if (agent.paired) "恢复同步" else "登记并开启同步")
+        if (!needsScope || agent.enabled) Button(onClick = { agent.enable(!agent.enabled); change() }) {
+            Text(if (agent.enabled) "暂停同步" else if (agent.paired) "恢复同步" else "继续登记")
         }
         if (agent.enabled) TextButton(onClick = {
             scope.launch { withContext(Dispatchers.IO) { agent.sync(true) }; change() }

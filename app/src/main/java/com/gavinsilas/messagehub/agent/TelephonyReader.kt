@@ -28,7 +28,8 @@ class SmsReceiver : BroadcastReceiver() {
         val db = Diagnostics.get(context)
         val agent = Agent.get(context)
         agent.sms.wake()
-        if (!db.recording) return
+        val epoch = agent.rich.start
+        if (!db.recording && epoch==0L) return
         val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent)
         val first = parts.firstOrNull() ?: return
         val received = System.currentTimeMillis()
@@ -38,14 +39,19 @@ class SmsReceiver : BroadcastReceiver() {
         val snapshot = context.snapshot()
         if (agent.enabled && agent.paired && snapshot.isNotEmpty()) agent.journal.remember(snapshot,received)
         val pending = goAsync()
-        db.capture(done = { pending.finish() }) {
-            val fields = buildMap {
-                if (slot >= 0) put("slotIndex", slot.toString())
-                put("parts", parts.size.toString())
-                put("smsTimestamp", first.timestampMillis.toString())
-            }
-            Sample("SMS 广播", received, first.originatingAddress.orEmpty(),
-                parts.joinToString("") { it.messageBody.orEmpty() }, sub, fields).observed(snapshot, received, true)
+        val fields = buildMap {
+            if (slot >= 0) put("slotIndex", slot.toString())
+            put("parts", parts.size.toString())
+            put("smsTimestamp", first.timestampMillis.toString())
+        }
+        val sample = Sample("SMS 广播", received, first.originatingAddress.orEmpty(),
+            parts.joinToString("") { it.messageBody.orEmpty() }, sub, fields)
+        val marker = if (epoch>0) markerEntry(sample,snapshot) else null
+        db.capture(done = { pending.finish() }, onReceive = {
+            if (marker != null) agent.rich.enqueue(epoch,listOf(marker))
+        }) {
+            val observed=sample.observed(snapshot,received,true)
+            if (marker==null) observed else observed.copy(fields=observed.fields+("eventKey" to marker.getString("key")))
         }
     }
 }
@@ -65,8 +71,8 @@ fun Context.readSms(since: Long = 0): List<Sample> = buildList {
 }
 
 fun Context.readMms(limit: Int = 15, since: Long = 0): List<Sample> = buildList {
-    contentResolver.query(Telephony.Mms.Inbox.CONTENT_URI,
-        arrayOf("_id", "date", "sub", "sub_id"), "date >= ?", arrayOf((since / 1000).toString()), "date DESC, _id DESC")?.use { rows ->
+    checkNotNull(contentResolver.query(Telephony.Mms.Inbox.CONTENT_URI,
+        arrayOf("_id", "date", "sub", "sub_id"), "date >= ?", arrayOf((since / 1000).toString()), "date DESC, _id DESC")) { "系统彩信收件箱暂不可读" }.use { rows ->
         while ((since > 0 || size < limit) && rows.moveToNext()) {
             val id = rows.getLong(0)
             val base = ContentUris.withAppendedId(Telephony.Mms.CONTENT_URI, id)
