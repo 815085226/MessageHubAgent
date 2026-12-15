@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         screenActive = true
         db.tidy()
+        agent.sms.boundary()
         refresh++
     }
 
@@ -204,13 +205,19 @@ class MainActivity : ComponentActivity() {
                     Text("v${BuildConfig.VERSION_NAME}", color = Mint, fontSize = 13.sp)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (active) "正在记录 · 本机保存" else "开始记录短信广播和通知",
+                    Text(if (active) "本机诊断记录已开启" else "本机诊断记录已关闭",
                         Modifier.weight(1f), color = Mint, fontSize = 14.sp)
                     Switch(checked = active, onCheckedChange = {
                         db.recording = it
                         active = it
                     }, colors = SwitchDefaults.colors(checkedTrackColor = Mint, checkedThumbColor = Ink))
                 }
+            }
+            val smsAuto by agent.sms.automatic.collectAsState()
+            if (smsAuto && agent.enabled && agent.paired) {
+                Text(if (agent.sms.active) "新增 SMS 自动同步至 $REPORT_HOST" else "SMS 同步待确认或授权",
+                    Modifier.fillMaxWidth().background(Mint).padding(horizontal=16.dp, vertical=6.dp),
+                    color = Ink,fontSize=12.sp)
             }
             PrimaryTabRow(selectedTabIndex = tab, containerColor = Color.White) {
                 listOf("设备", "短信", "应用通知").forEachIndexed { index, name ->

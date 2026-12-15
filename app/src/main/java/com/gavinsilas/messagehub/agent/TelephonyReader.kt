@@ -26,6 +26,8 @@ class SmsReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
         val db = Diagnostics.get(context)
+        val agent = Agent.get(context)
+        agent.sms.wake()
         if (!db.recording) return
         val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent)
         val first = parts.firstOrNull() ?: return
@@ -34,7 +36,6 @@ class SmsReceiver : BroadcastReceiver() {
             intent.getIntExtra("subscription", -1)).takeIf { it >= 0 }
         val slot = intent.getIntExtra("android.telephony.extra.SLOT_INDEX", intent.getIntExtra("slot", -1))
         val snapshot = context.snapshot()
-        val agent = Agent.get(context)
         if (agent.enabled && agent.paired && snapshot.isNotEmpty()) agent.journal.remember(snapshot,received)
         val pending = goAsync()
         db.capture(done = { pending.finish() }) {
@@ -52,9 +53,9 @@ class SmsReceiver : BroadcastReceiver() {
 fun Context.snapshot() = try { readSims() } catch (_: RuntimeException) { emptyList<Sim>() }
 
 fun Context.readSms(since: Long = 0): List<Sample> = buildList {
-    contentResolver.query(Telephony.Sms.Inbox.CONTENT_URI,
-        arrayOf("_id", "date", "address", "body", "sub_id"), "date >= ?", arrayOf(since.toString()), "date DESC, _id DESC")
-        ?.use { rows ->
+    checkNotNull(contentResolver.query(Telephony.Sms.Inbox.CONTENT_URI,
+        arrayOf("_id", "date", "address", "body", "sub_id"), "date >= ?", arrayOf(since.toString()), "date DESC, _id DESC")) { "短信收件箱暂不可读" }
+        .use { rows ->
             while ((since > 0 || size < 60) && rows.moveToNext()) {
                 add(Sample("SMS 收件箱", rows.getLong(1), rows.getString(2).orEmpty(),
                     rows.getString(3).orEmpty(), rows.getString(4)?.toIntOrNull()?.takeIf { it >= 0 },

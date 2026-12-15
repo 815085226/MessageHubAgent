@@ -34,6 +34,7 @@ class Agent(val context: Context) {
     val policy get() = config.optJSONObject("policy") ?: JSONObject()
     val paired get() = config.has("asset") && !prefs.getBoolean("revoked", false)
     val enabled get() = prefs.getBoolean("enabled", false)
+    val sms by lazy { SmsSync(this) }
     val journal by lazy { RadioJournal(prefs) }
     val queue by lazy { Outbox(this) }
     val state = MutableStateFlow("")
@@ -90,7 +91,8 @@ class Agent(val context: Context) {
     }
 
     fun enable(value: Boolean) {
-        prefs.edit { putBoolean("enabled", value) }
+        prefs.edit { putBoolean("enabled", value); if (value) putBoolean("smsScopeShown",true) }
+        sms.boundary()
         val work = WorkManager.getInstance(context)
         if (value) {
             val job = PeriodicWorkRequestBuilder<AgentWorker>(15, TimeUnit.MINUTES)
@@ -124,9 +126,10 @@ class Agent(val context: Context) {
                 state.value = "待管理员认领 · 有效至 ${testTime(config.getLong("expires"))}"
                 return
             }
+            sms.boundary()
             val radio = if (context.allowed(READ_PHONE_STATE)) runCatching { context.readSims() }.getOrNull() else null
             val sims = radio.orEmpty()
-            if (db.recording && radio != null) journal.remember(radio,System.currentTimeMillis())
+            if ((db.recording || sms.active) && radio != null) journal.remember(radio,System.currentTimeMillis())
             val seq = prefs.getLong("seq", 0) + 1
             if (!prefs.edit().putLong("seq", seq).commit()) throw IOException("无法保存上报序号")
             val access = if (Build.VERSION.SDK_INT >= 27) {
@@ -135,6 +138,7 @@ class Agent(val context: Context) {
             } else context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
             val beat = queue.stats().put("seq",seq).put("version",BuildConfig.VERSION_NAME)
                 .put("policy",policy.optInt("version")).put("mode",if (foreground) "foreground" else "background")
+                .put("smsSync",sms.mode).put("lastSmsSync",prefs.getLong("smsThrough",0))
                 .put("sms",context.allowed(READ_SMS) && context.allowed(RECEIVE_SMS)).put("notifications",access)
                 .put("listener",db.listening.value && access).put("recording",db.recording).put("sims",sims.size)
                 .put("previews",db.events().sumOf { it.previewBytes }).put("cleared",prefs.getLong("cleared",0))
@@ -151,9 +155,10 @@ class Agent(val context: Context) {
             prefs.edit { putLong("clearRequest",next.optLong("clearAt")) }
             if (enabled) {
                 flushRadio()
+                sms.upload(sims)
                 queue.retry()
             }
-            state.value = "已同步 · ${testTime(next.getLong("seen"))}"
+            state.value = "心跳成功 · ${testTime(next.getLong("seen"))}"
         } catch (e: Exception) {
             state.value = when {
                 prefs.getBoolean("revoked",false) -> "凭据已停用或有冲突，请联系管理员"
