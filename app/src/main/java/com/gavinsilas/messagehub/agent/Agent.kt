@@ -35,6 +35,8 @@ class Agent(val context: Context) {
     val paired get() = config.has("asset") && !prefs.getBoolean("revoked", false)
     val enabled get() = prefs.getBoolean("enabled", false)
     val sms by lazy { SmsSync(this) }
+    val images by lazy { ImageStats(this) }
+    val noticeCache by lazy { NoticeCache(this) }
     val rich by lazy { RichSync(this) }
     val journal by lazy { RadioJournal(prefs) }
     val queue by lazy { Outbox(this) }
@@ -95,6 +97,7 @@ class Agent(val context: Context) {
     }
 
     fun authorizeCollection() {
+        images.authorize()
         prefs.edit { putBoolean("richScope", true) }
         enable(true)
     }
@@ -118,6 +121,8 @@ class Agent(val context: Context) {
         } else {
             work.cancelUniqueWork("agent")
             work.cancelUniqueWork("agent-retry")
+            work.cancelUniqueWork("image-recheck-45")
+            work.cancelUniqueWork("image-recheck-180")
         }
         state.value = if (value) "正在连接" else "状态同步已暂停"
     }
@@ -155,8 +160,13 @@ class Agent(val context: Context) {
             .put("smsSync",sms.mode).put("lastSmsSync",prefs.getLong("smsThrough",0))
             .put("sms",context.allowed(READ_SMS) && context.allowed(RECEIVE_SMS)).put("notifications",access)
             .put("listener",db.listening.value && access).put("recording",db.recording).put("sims",simCount)
-            .put("previews",db.events().sumOf { it.previewBytes }).put("cleared",prefs.getLong("cleared",0))
+            .put("previews",db.previewBytes()).put("cleared",prefs.getLong("cleared",0))
             .put("synced",prefs.getLong("synced",0)).put("error",prefs.getString("error",""))
+        if (rich.start>0) {
+            noticeCache.prune()
+            beat.put("images",images.snapshot())
+            beat.put("bytes",beat.getLong("bytes")+noticeCache.bytes())
+        }
         val next = post("beat",beat.toString())
         val rule = next.getJSONObject("policy")
         require(rule.getInt("days") in 1..30 && rule.getInt("previewMiB") in 1..200 &&

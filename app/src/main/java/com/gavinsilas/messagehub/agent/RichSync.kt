@@ -82,6 +82,8 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
                     remove("lastRichSync"); remove("pendingImages")
                 }
                 writableDatabase.delete("pending",null,null)
+                agent.noticeCache.prune(clear=true)
+                agent.images.reset()
                 status.value=""
             }
         } else if (!prefs.contains("richStart")) {
@@ -89,16 +91,18 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
         }
     }
 
-    @Synchronized fun enqueue(epoch: Long, entries: List<JSONObject>) {
-        if (epoch<=0 || epoch!=start) return
+    @Synchronized fun enqueue(epoch: Long, entries: List<JSONObject>): Int {
+        if (epoch<=0 || epoch!=start) return 0
+        var added=0
         for (item in entries) {
             if (item.getLong("time") < epoch) continue
             val values=ContentValues().apply {
-                put("k",item.getString("key")); put("epoch",epoch); put("payload",item.toString())
+                put("k",item.getString("key")+item.optString("media")); put("epoch",epoch); put("payload",item.toString())
             }
-            writableDatabase.insertWithOnConflict("pending",null,values,SQLiteDatabase.CONFLICT_IGNORE)
+            if (writableDatabase.insertWithOnConflict("pending",null,values,SQLiteDatabase.CONFLICT_IGNORE)!=-1L) added++
         }
         agent.sms.wake()
+        return added
     }
 
     fun count() = readableDatabase.rawQuery("SELECT count(*) FROM pending WHERE epoch=?",
@@ -110,34 +114,73 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
         return acceptedEvents(items,result) to result
     }
 
-    private fun flush(epoch: Long) {
+    private fun flush(epoch: Long, failed: (Exception,String) -> Unit) {
+        var after=0L
         while (epoch==start) {
             val batch=JSONArray()
+            val keys=mutableListOf<String>()
             var bytes=0
-            readableDatabase.rawQuery("SELECT payload FROM pending WHERE epoch=? ORDER BY rowid LIMIT 25",
-                arrayOf(epoch.toString())).use { c ->
+            readableDatabase.rawQuery("SELECT rowid,k,payload FROM pending WHERE epoch=? AND rowid>? ORDER BY rowid LIMIT 25",
+                arrayOf(epoch.toString(),after.toString())).use { c ->
                 while(c.moveToNext()) {
-                    val row=c.getString(0)
+                    val row=c.getString(2)
                     bytes += row.toByteArray().size
                     if (bytes>900000 && batch.length()>0) break
-                    batch.put(JSONObject(row))
+                    after=c.getLong(0)
+                    keys.add(c.getString(1))
+                    val item=JSONObject(row)
+                    val part=noticePart(item.optString("media"))
+                    if (part!=null && !agent.noticeCache.file(epoch,item.getString("key"),part).isFile) {
+                        markExpired(item)
+                    }
+                    batch.put(item)
                 }
             }
             if (batch.length()==0) return
-            send(epoch,batch)
-            for (i in 0 until batch.length()) {
-                writableDatabase.delete("pending","k=? AND epoch=?",
-                    arrayOf(batch.getJSONObject(i).getString("key"),epoch.toString()))
+            val (events,response)=send(epoch,batch)
+            for ((i,event) in events.withIndex()) {
+                if (epoch!=start) return
+                val item=batch.getJSONObject(i)
+                val part=noticePart(item.optString("media"))
+                if (part!=null) {
+                    val cached=agent.noticeCache.file(epoch,item.getString("key"),part)
+                    try {
+                        val proof=cached.inputStream().use { copyAndHash(it,maxBytes=MAX_IMAGE) }
+                        if (epoch!=start) return
+                        val known=response.optJSONObject("receipts")?.optJSONObject(event)?.optJSONObject(part)
+                        val receipt=known ?: agent.post("file/$event/$part/unknown",proof=proof) { cached.inputStream() }
+                        if (!validReceipt(receipt,event,part,proof)) throw IOException("receipt")
+                        agent.images.add("delivered")
+                        cached.delete()
+                    } catch (e: Exception) {
+                        agent.images.add("failed")
+                        failed(e,"通知图片待重试")
+                        continue
+                    }
+                }
+                writableDatabase.delete("pending","k=? AND epoch=?",arrayOf(keys[i],epoch.toString()))
             }
         }
     }
 
     private fun uploadPart(epoch: Long, event: String, part: ImagePart) {
         fun source()=agent.context.contentResolver.openInputStream(part.uri) ?: throw IOException("unreadable")
-        val proof=source().use { copyAndHash(it,maxBytes=MAX_IMAGE) }
+        val proof=try {
+            source().use { copyAndHash(it,maxBytes=MAX_IMAGE) }
+        } catch (e: Exception) {
+            agent.images.add("unreadable")
+            throw e
+        }
+        agent.images.add("opened")
         if (epoch!=start) throw IOException("paused")
-        val response=agent.post("file/$event/${part.id}/unknown",proof=proof) { source() }
-        if (!validReceipt(response,event,part.id.toString(),proof)) throw IOException("receipt")
+        try {
+            val response=agent.post("file/$event/${part.id}/unknown",proof=proof) { source() }
+            if (!validReceipt(response,event,part.id.toString(),proof)) throw IOException("receipt")
+            agent.images.add("saved")
+        } catch (e: Exception) {
+            agent.images.add("uploadErrors")
+            throw e
+        }
     }
 
     fun upload(sims: List<Sim>): Boolean {
@@ -158,9 +201,11 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
             retry = retry || e.transientSyncFailure()
             error = message
         }
-        try { flush(epoch) } catch (e: Exception) { failed(e,"通知或核验待重试") }
+        try { flush(epoch,::failed) } catch (e: Exception) { failed(e,"通知或核验待重试") }
         try {
-            for (s in agent.context.readMms(since=from).asReversed()) {
+            val rows=agent.context.readMms(since=from).filter { it.time in from..through }
+            agent.images.scan(rows.size,rows.sumOf { it.parts.size })
+            for (s in rows.asReversed()) {
                 if (epoch!=start) return false
                 val item=mmsEntry(s,sims,epoch,through) ?: continue
                 val hash=sha(item.toString().toByteArray())

@@ -27,6 +27,17 @@ internal fun Agent.watchInbox(policy: ExistingWorkPolicy = ExistingWorkPolicy.KE
     work.enqueueUniqueWork(WATCH, policy, request)
 }
 
+// Two coalesced follow-ups for a late provider row. Never schedule from a scan.
+internal fun Agent.recheckImages() {
+    for (seconds in listOf(45L,180L)) {
+        val job = OneTimeWorkRequestBuilder<AgentWorker>()
+            .setInitialDelay(seconds,TimeUnit.SECONDS)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork("image-recheck-$seconds", ExistingWorkPolicy.KEEP,job)
+    }
+}
+
 class InboxChange(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
         val agent = Agent.get(applicationContext)

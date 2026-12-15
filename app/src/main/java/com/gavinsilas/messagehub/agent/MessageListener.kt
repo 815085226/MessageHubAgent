@@ -11,6 +11,7 @@ import android.service.notification.StatusBarNotification
 
 class MessageListener : NotificationListenerService() {
     private val db by lazy { Diagnostics.get(this) }
+    private val agent by lazy { Agent.get(this) }
 
     override fun onListenerConnected() {
         db.listening.value = true
@@ -27,15 +28,22 @@ class MessageListener : NotificationListenerService() {
             "com.whatsapp.w4b" -> "WhatsApp Business"
             else -> return
         }
-        val rich = Agent.get(this).rich
+        val rich = agent.rich
         val epoch = if (kind=="Google 信息") rich.start else 0L
         if (!db.recording && epoch==0L) return
         val at = System.currentTimeMillis()
         val sims = if (kind == "Google 信息") snapshot() else emptyList()
         db.capture(onReceive = {
             if (epoch>0) {
-                val entries = runCatching { incoming(sbn,epoch,at) }.getOrDefault(emptyList())
-                rich.enqueue(epoch,entries)
+                agent.images.add("callbacks")
+                runCatching {
+                    val entries = incoming(sbn,epoch,at)
+                    val count = rich.enqueue(epoch,entries)
+                    if (count>0) agent.images.add("queued",count)
+                    if (count>0 && entries.any { it.has("media") || isImageHint(it.optString("body")) }) {
+                        agent.recheckImages()
+                    }
+                }.onFailure { agent.images.add("errors"); agent.sms.wake() }
             }
         }) {
             val item = snapshot(sbn, kind)
@@ -46,19 +54,62 @@ class MessageListener : NotificationListenerService() {
     // Never forward an entire conversation snapshot, a grouped summary or our own replies.
     private fun incoming(sbn: StatusBarNotification, epoch: Long, now: Long): List<org.json.JSONObject> {
         val n = sbn.notification
-        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return emptyList()
+        val stats = agent.images
+        fun rejected(reason: String): List<org.json.JSONObject> {
+            stats.add(reason)
+            return emptyList()
+        }
+        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return rejected("summary")
+        val big = n.extras.containsKey(Notification.EXTRA_PICTURE) ||
+            (Build.VERSION.SDK_INT>=31 && n.extras.containsKey(Notification.EXTRA_PICTURE_ICON))
+        fun extract(time: Long, sender: String?, body: String, uri: android.net.Uri?,
+                    single: Boolean): org.json.JSONObject? {
+            stats.add("parsed")
+            val allowed = mediaAllowed(epoch,stats.consent,time)
+            val image = allowed && (uri!=null || (single && big))
+            noticeFilter(sender,time,epoch,now,body,image)?.let {
+                stats.add(it)
+                return null
+            }
+            val item = noticeEntry(sbn.key,time,sender,body.ifBlank { "Photo" },epoch,now) ?: return null
+            if (image) {
+                val preview = if (big && single) ({ bigPreview(n) }) else null
+                runCatching { agent.noticeCache.capture(epoch,item,uri,preview) }
+                    .onFailure { stats.add("errors"); item.put("media","unreadable") }
+            } else if (allowed && big && !single && isImageHint(body)) {
+                item.put("media","ambiguous")
+            }
+            return item
+        }
         if (n.extras.containsKey(Notification.EXTRA_MESSAGES)) {
-            val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
-            return style?.messages.orEmpty().mapNotNull { part ->
-                noticeEntry(sbn.key,part.timestamp,part.person?.name?.toString(),
-                    part.text?.toString().orEmpty(),epoch,now)
+            val messages = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
+                ?.messages.orEmpty()
+            if (messages.isEmpty()) return rejected("unsupported")
+            val previewAt = if (big) previewIndex(messages.map {
+                Triple(it.timestamp,it.person?.name?.toString(),it.text?.toString().orEmpty())
+            }) else -1
+            return messages.mapIndexedNotNull { index,part ->
+                val uri = part.dataUri?.takeIf { data ->
+                    if (!mediaAllowed(epoch,stats.consent,part.timestamp) || data.scheme!="content" ||
+                        part.person?.name.isNullOrBlank() || part.timestamp>now) return@takeIf false
+                    val type=part.dataMimeType ?: runCatching { contentResolver.getType(data) }.getOrNull()
+                    type?.startsWith("image/",true)==true
+                }
+                extract(part.timestamp,part.person?.name?.toString(),part.text?.toString().orEmpty(),
+                    uri,index==previewAt)
             }
         }
-        if (n.category!=Notification.CATEGORY_MESSAGE ||
-            n.extras.containsKey(Notification.EXTRA_TEXT_LINES)) return emptyList()
-        val title=n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
-        val body=n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
-        return listOfNotNull(noticeEntry(sbn.key,n.`when`,title,body,epoch,now))
+        if (n.category!=Notification.CATEGORY_MESSAGE || n.extras.containsKey(Notification.EXTRA_TEXT_LINES))
+            return rejected("unsupported")
+        return listOfNotNull(extract(n.`when`,n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+            n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty(),null,true))
+    }
+
+    @Suppress("DEPRECATION")
+    private fun bigPreview(n: Notification): ByteArray? {
+        val picture = n.extras.getParcelable<Bitmap>(Notification.EXTRA_PICTURE)
+        val icon = if (Build.VERSION.SDK_INT >= 31) n.extras.getParcelable<Icon>(Notification.EXTRA_PICTURE_ICON) else null
+        return (picture ?: (icon?.loadDrawable(this) as? BitmapDrawable)?.bitmap)?.thumbnail()
     }
 
     @Suppress("DEPRECATION")
@@ -111,10 +162,7 @@ class MessageListener : NotificationListenerService() {
         if (image != null) {
             fields["preview"] = "通知消息附件（缩略图）"
         } else {
-            val picture = extras.getParcelable<Bitmap>(Notification.EXTRA_PICTURE)
-            val icon = if (Build.VERSION.SDK_INT >= 31) extras.getParcelable<Icon>(Notification.EXTRA_PICTURE_ICON) else null
-            val bitmap = picture ?: (icon?.loadDrawable(this) as? BitmapDrawable)?.bitmap
-            image = bitmap?.thumbnail()
+            image = runCatching { bigPreview(n) }.getOrNull()
             if (image != null) fields["preview"] = "通知大图（缩略图）"
         }
         return Sample(kind, sbn.postTime, text(Notification.EXTRA_TITLE), body,

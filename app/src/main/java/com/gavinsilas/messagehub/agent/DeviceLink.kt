@@ -79,7 +79,8 @@ fun DeviceLink(agent: Agent, authorize: () -> Unit, change: () -> Unit) {
     val queueVersion by agent.queue.changes.collectAsState()
     LaunchedEffect(state,revision,queueVersion) {
         stats = withContext(Dispatchers.IO) {
-            agent.queue.stats().put("previews",agent.db.events().sumOf { it.previewBytes })
+            agent.queue.stats().apply { put("bytes",getLong("bytes")+agent.noticeCache.bytes()) }
+                .put("previews",agent.db.previewBytes())
         }
     }
     Text(if (agent.paired) "${cfg.optString("asset")} · ${cfg.optString("team")}" else "设备认领",
@@ -107,9 +108,12 @@ fun DeviceLink(agent: Agent, authorize: () -> Unit, change: () -> Unit) {
         style = MaterialTheme.typography.bodySmall)
     Text("可随时暂停同步，恢复后只采集新消息。收件箱变化时自动检查，后台 RCS 分类包含普通彩信。号码不明确时保留为未知。",
         style = MaterialTheme.typography.bodySmall)
-    if (needsScope) Button(onClick = authorize) { Text("授权并接入") }
-    else if (agent.enabled && agent.paired) Text("日常收信和核验无需提交报告。自动上传的图片仅从系统彩信收件箱读取，确认上传前请保留原件。",
+    Text("通知图片补充同步会将授权后新增 Google 信息的可读通知附件或大图预览上传至 $REPORT_HOST。失败时在本机私有目录临时保存，确认后删除，超期按后台策略清理。不会上传通知 URI。",
         style = MaterialTheme.typography.bodySmall)
+    if (needsScope) Button(onClick = authorize) { Text("授权并接入（含通知图片）") }
+    else if (agent.images.consent==0L) Button(onClick = { agent.images.authorize(); change() }) {
+        Text("允许同步通知图片")
+    } else Text("通知图片已授权 · 优先显示系统接收文件。日常收信无需提交报告。",style = MaterialTheme.typography.bodySmall)
     if (agent.rich.start>0 && richStatus.isNotBlank()) Text(richStatus,style = MaterialTheme.typography.bodySmall)
     if (agent.sms.active && smsStatus.isNotBlank()) Text(smsStatus, style = MaterialTheme.typography.bodySmall)
     if (state.isNotBlank()) Text(state)

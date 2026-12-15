@@ -223,7 +223,7 @@ class MainActivity : ComponentActivity() {
                     "on" -> when {
                         !agent.rich.confirmed -> "SMS 同步已开启 · 通知与图片待授权"
                         !notificationAccess || !connected -> "SMS 与彩信自动同步 · 通知监听未连接"
-                        else -> "SMS、Google 信息通知与彩信图片同步至 $REPORT_HOST"
+                        else -> "SMS、Google 信息通知与系统彩信同步至 $REPORT_HOST"
                     }
                     "permission" -> "SMS 同步待授权 · 请在设备页允许读取短信"
                     else -> "SMS 同步待确认 · 请在设备页确认同步范围"

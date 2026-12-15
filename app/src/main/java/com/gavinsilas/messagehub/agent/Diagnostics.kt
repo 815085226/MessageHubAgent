@@ -125,6 +125,10 @@ class Diagnostics private constructor(private val context: Context) :
         }
     }
 
+    fun previewBytes(): Long = readableDatabase.rawQuery(
+        "SELECT coalesce(sum(length(image)),0) FROM events",null
+    ).use { it.moveToFirst(); it.getLong(0) }
+
     fun events(): List<Sample> = readableDatabase.rawQuery(
         "SELECT kind,time,title,body,sub,fields,id,coalesce(length(image),0) FROM events ORDER BY id DESC", null
     ).use { cursor ->
