@@ -83,8 +83,11 @@ class Agent(val context: Context) {
             http.setFixedLengthStreamingMode(proof?.size ?: bytes.size.toLong())
             http.outputStream.use { out -> if (stream == null) out.write(bytes) else stream().use { it.copyTo(out) } }
             val code = http.responseCode
-            if (code == 403) prefs.edit { putBoolean("revoked", true); putBoolean("enabled", false) }
-            if (code != 200) throw IOException("HTTP $code")
+            if (code == 403) {
+                prefs.edit { putBoolean("revoked", true); putBoolean("enabled", false) }
+                watchInbox()
+            }
+            if (code != 200) throw SyncHttpError(code)
             return JSONObject(http.inputStream.bufferedReader().use { it.readText() })
         } finally {
             http.disconnect()
@@ -105,12 +108,17 @@ class Agent(val context: Context) {
             }
         }
         sms.boundary(); rich.boundary()
+        // Explicit consent may have just expanded from SMS to include MMS.
+        watchInbox(ExistingWorkPolicy.REPLACE)
         val work = WorkManager.getInstance(context)
         if (value) {
             val job = PeriodicWorkRequestBuilder<AgentWorker>(15, TimeUnit.MINUTES)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
             work.enqueueUniquePeriodicWork("agent", ExistingPeriodicWorkPolicy.KEEP, job)
-        } else work.cancelUniqueWork("agent")
+        } else {
+            work.cancelUniqueWork("agent")
+            work.cancelUniqueWork("agent-retry")
+        }
         state.value = if (value) "正在连接" else "状态同步已暂停"
     }
 
@@ -131,56 +139,76 @@ class Agent(val context: Context) {
         journal.flush(version.orEmpty()) { post("radio",it.toString()) }
     }
 
-    @Synchronized fun sync(foreground: Boolean) {
-        if (!enabled) return
+    private fun syncErrors() = syncError(prefs.getString("smsError",""),prefs.getString("autoError",""))
+
+    private fun heartbeat(foreground: Boolean, simCount: Int): Long {
+        val seq = prefs.getLong("seq", 0) + 1
+        if (!prefs.edit().putLong("seq", seq).commit()) throw IOException("无法保存上报序号")
+        val access = if (Build.VERSION.SDK_INT >= 27) {
+            context.getSystemService(NotificationManager::class.java)?.isNotificationListenerAccessGranted(
+                ComponentName(context, MessageListener::class.java)) == true
+        } else context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
+        val beat = queue.stats().put("seq",seq).put("version",BuildConfig.VERSION_NAME)
+            .put("policy",policy.optInt("version")).put("mode",if (foreground) "foreground" else "background")
+            .put("richSync",rich.mode).put("autoPending",rich.count())
+            .put("lastRichSync",prefs.getLong("lastRichSync",0)).put("autoError",syncErrors())
+            .put("smsSync",sms.mode).put("lastSmsSync",prefs.getLong("smsThrough",0))
+            .put("sms",context.allowed(READ_SMS) && context.allowed(RECEIVE_SMS)).put("notifications",access)
+            .put("listener",db.listening.value && access).put("recording",db.recording).put("sims",simCount)
+            .put("previews",db.events().sumOf { it.previewBytes }).put("cleared",prefs.getLong("cleared",0))
+            .put("synced",prefs.getLong("synced",0)).put("error",prefs.getString("error",""))
+        val next = post("beat",beat.toString())
+        val rule = next.getJSONObject("policy")
+        require(rule.getInt("days") in 1..30 && rule.getInt("previewMiB") in 1..200 &&
+            rule.getInt("totalMiB") in 32..4096 && rule.getInt("previewMiB") <= rule.getInt("totalMiB"))
+        prefs.edit { putString("config", next.toString()) }
+        val previews = beat.getLong("previews")
+        val used = beat.getLong("bytes") + previews
+        val pressure = capacityHint(used,rule.getInt("totalMiB")*MIB)
+        db.tidy(next.optLong("clearAt") > prefs.getLong("clearRequest",0) || (pressure.isNotEmpty() && previews > 0))
+        prefs.edit { putLong("clearRequest",next.optLong("clearAt")) }
+        return next.getLong("seen")
+    }
+
+    // Return whether WorkManager should retry this round after a transient failure.
+    @Synchronized fun sync(foreground: Boolean): Boolean {
+        if (!enabled) return false
+        var retry = false
         try {
             if (!paired && !register()) {
                 state.value = "待管理员认领 · 有效至 ${testTime(config.getLong("expires"))}"
-                return
+                return false
             }
-            sms.boundary(); rich.boundary()
+            sms.boundary(); rich.boundary(); watchInbox()
             val radio = if (context.allowed(READ_PHONE_STATE)) runCatching { context.readSims() }.getOrNull() else null
             val sims = radio.orEmpty()
             if ((db.recording || sms.active) && radio != null) journal.remember(radio,System.currentTimeMillis())
-            val seq = prefs.getLong("seq", 0) + 1
-            if (!prefs.edit().putLong("seq", seq).commit()) throw IOException("无法保存上报序号")
-            val access = if (Build.VERSION.SDK_INT >= 27) {
-                context.getSystemService(NotificationManager::class.java)?.isNotificationListenerAccessGranted(
-                    ComponentName(context, MessageListener::class.java)) == true
-            } else context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
-            val beat = queue.stats().put("seq",seq).put("version",BuildConfig.VERSION_NAME)
-                .put("policy",policy.optInt("version")).put("mode",if (foreground) "foreground" else "background")
-                .put("richSync",rich.mode).put("autoPending",rich.count())
-                .put("lastRichSync",prefs.getLong("lastRichSync",0)).put("autoError",prefs.getString("autoError",""))
-                .put("smsSync",sms.mode).put("lastSmsSync",prefs.getLong("smsThrough",0))
-                .put("sms",context.allowed(READ_SMS) && context.allowed(RECEIVE_SMS)).put("notifications",access)
-                .put("listener",db.listening.value && access).put("recording",db.recording).put("sims",sims.size)
-                .put("previews",db.events().sumOf { it.previewBytes }).put("cleared",prefs.getLong("cleared",0))
-                .put("synced",prefs.getLong("synced",0)).put("error",prefs.getString("error",""))
-            val next = post("beat",beat.toString())
-            val rule = next.getJSONObject("policy")
-            require(rule.getInt("days") in 1..30 && rule.getInt("previewMiB") in 1..200 &&
-                rule.getInt("totalMiB") in 32..4096 && rule.getInt("previewMiB") <= rule.getInt("totalMiB"))
-            prefs.edit { putString("config", next.toString()) }
-            val previews = beat.getLong("previews")
-            val used = beat.getLong("bytes") + previews
-            val pressure = capacityHint(used,rule.getInt("totalMiB")*MIB)
-            db.tidy(next.optLong("clearAt") > prefs.getLong("clearRequest",0) || (pressure.isNotEmpty() && previews > 0))
-            prefs.edit { putLong("clearRequest",next.optLong("clearAt")) }
-            if (enabled) {
-                flushRadio()
-                sms.upload(sims)
-                rich.upload(sims)
-                queue.retry()
-            }
-            state.value = "心跳成功 · ${testTime(next.getLong("seen"))}"
+            // Fetch policy before sending any payload. Report the actual cursors after both scans.
+            var seen = heartbeat(foreground,sims.size)
+            if (!enabled) return false
+            flushRadio()
+            val smsRetry = sms.upload(sims)
+            val richRetry = rich.upload(sims)
+            retry = smsRetry || richRetry
+            if (!enabled) return false
+            queue.retry()
+            if (enabled && sms.active) seen = heartbeat(foreground,sims.size)
+            if (enabled) state.value = syncErrors().ifBlank { "心跳成功 · ${testTime(seen)}" }
         } catch (e: Exception) {
+            retry = retry || e.transientSyncFailure()
             state.value = when {
                 prefs.getBoolean("revoked",false) -> "凭据已停用或有冲突，请联系管理员"
-                e.message?.startsWith("HTTP ") == true -> "接入失败 · ${e.message}"
+                e is SyncHttpError -> "接入失败 · ${e.message}"
                 else -> "同步失败 · 检查网络和系统时间"
             }
         }
+        if (retry && foreground && enabled) {
+            val job = OneTimeWorkRequestBuilder<AgentWorker>()
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setInitialDelay(30,TimeUnit.SECONDS).build()
+            WorkManager.getInstance(context).enqueueUniqueWork("agent-retry",ExistingWorkPolicy.KEEP,job)
+        }
+        return enabled && retry
     }
 
     companion object {
@@ -191,7 +219,7 @@ class Agent(val context: Context) {
 
 class AgentWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
     override fun doWork(): Result {
-        Agent.get(applicationContext).sync(false)
-        return Result.success()
+        val retry = Agent.get(applicationContext).sync(false)
+        return if (retrySync(retry,runAttemptCount)) Result.retry() else Result.success()
     }
 }

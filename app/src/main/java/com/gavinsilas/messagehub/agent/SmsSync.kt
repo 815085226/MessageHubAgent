@@ -48,7 +48,7 @@ class SmsSync(private val agent: Agent) {
 
     @Synchronized fun boundary() {
         if (!active) {
-            prefs.edit { remove("smsStart"); remove("smsThrough"); remove("smsSeen") }
+            prefs.edit { remove("smsStart"); remove("smsThrough"); remove("smsSeen"); remove("smsError") }
             status.value = ""
         } else if (!prefs.contains("smsStart")) {
             prefs.edit { putLong("smsStart",System.currentTimeMillis()) }
@@ -59,19 +59,20 @@ class SmsSync(private val agent: Agent) {
     fun wake() {
         if (!active) return
         val job = OneTimeWorkRequestBuilder<SmsWake>()
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setInitialDelay(3,TimeUnit.SECONDS).build()
         WorkManager.getInstance(agent.context).enqueueUniqueWork("new-sms", ExistingWorkPolicy.REPLACE, job)
     }
 
     // Use the inbox as the retry source. A receipt advances the cursor only after the whole scan succeeds.
-    fun upload(sims: List<Sim>) {
-        if (!active) return
+    fun upload(sims: List<Sim>): Boolean {
+        if (!active) return false
         val activated = prefs.getLong("smsStart",0)
-        if (activated <= 0) return
+        if (activated <= 0) return false
         if (agent.policy.optBoolean("wifi") && !agent.wifi()) {
             status.value = "等待 Wi-Fi"
-            return
+            return false
         }
         val start = syncStart(activated,prefs.getLong("smsThrough",0))
         val through = System.currentTimeMillis()
@@ -101,12 +102,18 @@ class SmsSync(private val agent: Agent) {
             }
             send()
             synchronized(this) {
-                if (!current()) return
-                prefs.edit { putLong("smsThrough",through); putStringSet("smsSeen",recent) }
+                if (!current()) return false
+                prefs.edit { putLong("smsThrough",through); putStringSet("smsSeen",recent); remove("smsError") }
                 status.value = "上次同步检查 · ${testTime(through)}"
             }
-        } catch (_: Exception) {
-            if (current()) status.value = "短信同步失败 · 将自动重试"
+            return false
+        } catch (e: Exception) {
+            synchronized(this) {
+                if (!current()) return false
+                status.value = "短信同步失败 · 等待重试"
+                prefs.edit { putString("smsError",status.value) }
+            }
+            return e.transientSyncFailure()
         }
     }
 }
@@ -114,7 +121,7 @@ class SmsSync(private val agent: Agent) {
 class SmsWake(context: Context, params: WorkerParameters) : Worker(context,params) {
     override fun doWork(): Result {
         val agent = Agent.get(applicationContext)
-        if (agent.sms.active) agent.sync(false)
-        return Result.success()
+        if (!agent.sms.active) return Result.success()
+        return if (retrySync(agent.sync(false),runAttemptCount)) Result.retry() else Result.success()
     }
 }

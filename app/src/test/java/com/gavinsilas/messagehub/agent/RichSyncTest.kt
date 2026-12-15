@@ -41,6 +41,21 @@ class RichSyncTest {
         assertFalse(mmsEntry(populated,emptyList(),100,300)!!.has("slot"))
     }
 
+    @Test fun textWithoutNotificationIsIndependentAcrossRowsAndSims() {
+        val text = Sample("MMS 收件箱",200,"Sender","Same text",12,mapOf("id" to "7"))
+        val next = text.copy(fields=mapOf("id" to "8"))
+        val inputs = listOf(text,next,next.copy(sub=14,fields=mapOf("id" to "9")))
+        val rows = inputs.map { mmsEntry(it,sims,100,300)!! }
+        assertEquals(listOf("7","8","9"),rows.map { it.getString("key") })
+        assertEquals(listOf(0,0,1),rows.map { it.getInt("slot") })
+        assertTrue(rows.all { it.getJSONArray("parts").length()==0 && it.getString("body")=="Same text" })
+        assertNull(mmsEntry(text,sims,0,300))
+        val late = text.copy(parts=listOf(ImagePart(66,"image/jpeg",0)))
+        val withImage = mmsEntry(late,sims,100,300)!!
+        assertEquals(rows.first().getString("key"),withImage.getString("key"))
+        assertNotEquals(rows.first().toString(),withImage.toString())
+    }
+
     @Test fun onlyAcceptCorrelatedReceipts() {
         val key = "a".repeat(64)
         val batch=JSONArray().put(JSONObject().put("key","7"))

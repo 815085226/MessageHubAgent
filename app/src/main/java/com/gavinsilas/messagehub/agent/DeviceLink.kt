@@ -105,7 +105,7 @@ fun DeviceLink(agent: Agent, authorize: () -> Unit, change: () -> Unit) {
     Text("新增消息自动同步",style = MaterialTheme.typography.titleMedium)
     Text("仅限已授权的测试手机。认领后，新增 SMS、核验短信到达信息、Google 信息的消息通知、系统 MMS 正文和可读图片将自动上传至 $REPORT_HOST，包括发件人、接收时间和卡槽信息。可能包含普通彩信和敏感短信。WhatsApp 不自动上传。",
         style = MaterialTheme.typography.bodySmall)
-    Text("可随时暂停同步，恢复后只采集新消息。协议或号码不确定时后台会标为待核实。",
+    Text("可随时暂停同步，恢复后只采集新消息。收件箱变化时自动检查，后台 RCS 分类包含普通彩信。号码不明确时保留为未知。",
         style = MaterialTheme.typography.bodySmall)
     if (needsScope) Button(onClick = authorize) { Text("授权并接入") }
     else if (agent.enabled && agent.paired) Text("日常收信和核验无需提交报告。自动上传的图片仅从系统彩信收件箱读取，确认上传前请保留原件。",

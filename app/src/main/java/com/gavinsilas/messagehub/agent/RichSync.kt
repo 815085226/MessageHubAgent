@@ -140,12 +140,12 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
         if (!validReceipt(response,event,part.id.toString(),proof)) throw IOException("receipt")
     }
 
-    fun upload(sims: List<Sim>) {
+    fun upload(sims: List<Sim>): Boolean {
         val epoch=start
-        if (epoch<=0) return
+        if (epoch<=0) return false
         if (agent.policy.optBoolean("wifi") && !agent.wifi()) {
             status.value="等待 Wi-Fi"
-            return
+            return false
         }
         val from=maxOf(epoch,prefs.getLong("mmsThrough",0)-PART_LOOKBACK)
         val through=System.currentTimeMillis()
@@ -153,10 +153,15 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
         val recent=mutableSetOf<String>()
         var error=""
         var waiting=0
-        try { flush(epoch) } catch (_: Exception) { error="通知或核验待重试" }
+        var retry=false
+        fun failed(e: Exception, message: String) {
+            retry = retry || e.transientSyncFailure()
+            error = message
+        }
+        try { flush(epoch) } catch (e: Exception) { failed(e,"通知或核验待重试") }
         try {
             for (s in agent.context.readMms(since=from).asReversed()) {
-                if (epoch!=start) return
+                if (epoch!=start) return false
                 val item=mmsEntry(s,sims,epoch,through) ?: continue
                 val hash=sha(item.toString().toByteArray())
                 if (hash !in seen) {
@@ -165,26 +170,26 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
                         val event=ids.single()
                         val saved=receipt.optJSONObject("saved")?.optJSONArray(event)
                         val done=(0 until (saved?.length() ?: 0)).map { saved!!.getString(it) }.toSet()
-                        var failed=false
+                        var incomplete=false
                         for (part in s.parts) {
                             if (part.id.toString() in done) continue
                             try { uploadPart(epoch,event,part) }
                             catch (e: Exception) {
                                 waiting++
-                                failed=true
-                                error=if(e.message=="large") "图片超过 32 MiB" else "图片未上传，请保留系统原件"
+                                incomplete=true
+                                failed(e,if(e.message=="large") "图片超过 32 MiB" else "图片未上传，请保留系统原件")
                             }
                         }
-                        if (failed) continue
-                    } catch (_: Exception) {
-                        error="彩信记录待重试"
+                        if (incomplete) continue
+                    } catch (e: Exception) {
+                        failed(e,"彩信记录待重试")
                         continue
                     }
                 }
                 if (s.time>=through-PART_LOOKBACK || error.isNotEmpty()) recent.add(hash)
             }
             synchronized(this) {
-                if (epoch!=start) return
+                if (epoch!=start) return false
                 prefs.edit {
                     if (error.isEmpty()) {
                         putLong("mmsThrough",through)
@@ -194,11 +199,12 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
                     putInt("pendingImages",waiting)
                 }
             }
-        } catch (_: Exception) { error="系统彩信收件箱暂不可读" }
+        } catch (e: Exception) { failed(e,"系统彩信收件箱暂不可读") }
         synchronized(this) {
-            if (epoch!=start) return
+            if (epoch!=start) return false
             prefs.edit { putString("autoError",error) }
             status.value=error.ifBlank { "上次通知与彩信检查 · ${testTime(through)}" }
         }
+        return retry
     }
 }
