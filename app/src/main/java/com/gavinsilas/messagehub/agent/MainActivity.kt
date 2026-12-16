@@ -167,7 +167,7 @@ class MainActivity : ComponentActivity() {
                     if (!messages) Hint("未检测到已启用的 Google 信息，请检查应用设置。")
                     if (READ_PHONE_STATE in permissions && sims.isEmpty()) Hint("未读到活动 SIM 卡。")
                     if (expanded) {
-                        Hint("同步诊断包括系统版本、默认短信应用类别、省电与自动时间状态、MMS 记录数量及通知图片来源。仅在本机比对号码，不上传原始附件地址。")
+                        Hint("同步诊断包括系统版本、默认短信应用类别、省电与自动时间状态、MMS 记录数量及通知图片来源。仅在本机比对号码和 SIM 标签，上传卡槽和订阅线索供后台推定图文接收号码。不上传原始标签和附件地址。")
                         Hint("${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}")
                         sims.forEach { sim ->
                             Text("SIM ${sim.slot+1} · ${sim.carrier} · " +

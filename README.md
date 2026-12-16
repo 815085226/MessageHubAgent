@@ -1,12 +1,20 @@
-# Message Hub Agent 0.4.2
+# Message Hub Agent 0.4.3
 
-版本码 18，沿用原调试签名。
+版本码 19，沿用原调试签名。
 
-[下载真机测试包 MessageHub-Agent-v0.4.2.apk](https://github.com/815085226/MessageHubAgent/releases/download/v0.4.2/MessageHub-Agent-v0.4.2.apk)
+[下载真机测试包 MessageHub-Agent-v0.4.3.apk](https://github.com/815085226/MessageHubAgent/releases/download/v0.4.3/MessageHub-Agent-v0.4.3.apk)
 
-SHA-256 `be5400496eb2b52a9efddda884eced399d6da936f97f2dedcf914c4eae6ab228`
+SHA-256 `b914339cef8ea9260e1d82ced6df0d82327b38501a3b86116ad8db28ba94f72d`
 
 Android 8.0 及以上。供已授权的测试手机使用。APK 内置服务域名，不包含共享令牌、管理员凭据和私钥。
+
+## v0.4.3 图文通知的接收卡槽
+
+不增加权限。只处理已授权的 Google 信息通知。在手机本地识别明确的 SIM 标签（例如 SIM 1）或带卡槽编号且与本机运营商一致的标签（例如 1: Telkomsel）。不上传原始标签。历史混合通知排除共享字段。仅靠运营商、消息正文、发件号码、图片哈希或默认发卡无法推定收卡。
+
+后台只对唯一配对且已收到通知附件的图文，使用活动订阅与收件时有效的已核验绑定进行比对。无冲突的唯一候选标记为「按通知推定」。原会话有标记但通知未提供时仍可能显示未知，可在收件箱详情中按消息核验和撤销，保留操作记录。系统收件记录匹配后以系统依据展示。旧消息不批量回填。
+
+验收时给同运营商双卡分别发送带不同编号的图文，然后互换发送顺序。对照消息下方的实际接收卡槽，检查「按通知推定」、号码、图片及未识别原因。无需纯图片测试。
 
 ## v0.4.2 RCS 存储与卡槽诊断
 

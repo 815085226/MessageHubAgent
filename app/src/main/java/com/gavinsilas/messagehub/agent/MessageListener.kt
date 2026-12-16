@@ -136,7 +136,14 @@ class MessageListener : NotificationListenerService() {
                 ?: return rejected("unsupported")
             listOf(Entry(n.`when`,title,line))
         }
-        val previewAt = if (big) previewIndex(entries.map { Triple(it.time,it.sender,it.body) }) else -1
+        val target = previewIndex(entries.map { Triple(it.time,it.sender,it.body) })
+        val previewAt = if (big) target else -1
+        val scope = when {
+            e.getBoolean("android.isGroupConversation") || target < 0 -> "history"
+            entries.size == 2 -> "pair"
+            n.number > 1 -> "history"
+            else -> "single"
+        }
         if (big && previewAt<0) trace.mark(NoticeSignal.noPreviewTarget)
         val sims by lazy { snapshot() }
         return entries.mapIndexedNotNull { index, part ->
@@ -145,6 +152,7 @@ class MessageListener : NotificationListenerService() {
                 val probe=simProbe(part.extras,e,entries.size>1) { sims }
                 probe.put("selfSlot",selfSlot(part.self) { sims })
                 probe.put("attachment",item.remove("attachmentProbe"))
+                probe.put("route",noticeRoute(probe,scope,sims))
                 item.put("simProbe",probe)
             }
             if (item!=null && messages.isEmpty() && (style || n.category==null || body.isBlank() || lines.isNotEmpty()))

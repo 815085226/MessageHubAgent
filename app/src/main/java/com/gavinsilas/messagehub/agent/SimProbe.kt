@@ -12,6 +12,8 @@ private val slotKeys = listOf("android.telephony.extra.SLOT_INDEX", "slot", "slo
 private val labelKeys = listOf("android.subText", "simLabel", "simName", "sim_label")
 private val recipientKeys = listOf("recipient", "recipientAddress", "recipientNumber", "receivingNumber")
 private val labelPattern = Regex("""(?<![A-Za-z0-9])SIM[ _-]?([1-9]|[12][0-9]|3[0-2])(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
+private val numberedCarrier = Regex("""(?:SIM[ _-]?)?([1-9]|[12][0-9]|3[0-2])\s*[:：]\s*(.+)""", RegexOption.IGNORE_CASE)
+private val exactSim = Regex("""SIM[ _-]?([1-9]|[12][0-9]|3[0-2])""", RegexOption.IGNORE_CASE)
 private val phonePattern = Regex("""\+?[0-9]{7,15}""")
 
 private fun digits(value: String) = value.filterNot { it in " -()" }
@@ -48,7 +50,18 @@ internal fun simClues(sims: () -> List<Sim>, get: (String) -> Any?): JSONObject 
     collect("sub",subKeys) { it.toIntOrNull()?.takeIf { id -> id in 0 until Int.MAX_VALUE } }
     collect("slot",slotKeys) { it.toIntOrNull()?.takeIf { slot -> slot in 0..31 } }
     collect("label",labelKeys) {
-        labelSlot(it,sims)
+        if (labelPattern.findAll(it).map { m -> m.groupValues[1] }.distinct().take(2).count()>1) -2
+        else labelSlot(it,sims)
+    }
+    // A bare carrier, a loose SIM mention or a number in message text is never a route.
+    collect("numbered",labelKeys) { raw ->
+        val value = raw.replace(Regex("[\u200e\u200f\u2066-\u2069]"), "").trim()
+        val match = numberedCarrier.matchEntire(value) ?: exactSim.matchEntire(value)
+            ?: return@collect null
+        val slot = match.groupValues[1].toInt()-1
+        val carrier = match.groupValues.getOrNull(2)?.trim()
+        if (carrier == null || sims().any { it.slot==slot && it.carrier.trim().equals(carrier,true) }) slot
+        else -2
     }
     collect("recipient",recipientKeys) { value ->
         val phone = digits(value) ?: return@collect null
@@ -70,4 +83,42 @@ internal fun simProbe(message: Bundle?, notification: Bundle, multi: Boolean, si
         }
     }
     return result.put("message", read(message)).put("notification", read(notification))
+}
+
+// Only notification metadata with a single logical message can describe the whole pair.
+// Require an unambiguous active subscription, including when slot and sub IDs are reversed.
+internal fun noticeRoute(probe: JSONObject, scope: String, sims: List<Sim>): JSONObject {
+    fun result(state: String) = JSONObject().put("scope",scope).put("state",state)
+    if (probe.optBoolean("error")) return result("unavailable")
+    val slots = mutableSetOf<Int>()
+    val subs = mutableSetOf<Int>()
+    val fields = mutableListOf(probe.getJSONObject("message"))
+    if (scope!="history") fields.add(probe.getJSONObject("notification"))
+    var strong = false
+    for (field in fields) {
+        for (key in listOf("sub","slot","numbered","recipient","label")) {
+            if (!field.has(key)) continue
+            val value = field.getInt(key)
+            if (value == -2) return result("conflict")
+            if (value < 0) continue
+            if (key=="sub") subs.add(value) else slots.add(value)
+            if (key!="label") strong = true
+        }
+    }
+    val part = probe.optJSONObject("attachment")
+    if (part?.optString("state")=="matched") {
+        slots.add(part.getInt("slot"))
+        subs.add(part.getInt("sub"))
+        strong = true
+    }
+    if (scope!="history" && probe.optInt("selfSlot",-1)>=0) {
+        slots.add(probe.getInt("selfSlot"))
+        strong = true
+    }
+    if (slots.size>1 || subs.size>1) return result("conflict")
+    if (!strong) return result("missing")
+    if (sims.isEmpty() || radioSlots(sims)==null) return result("unavailable")
+    val sim = sims.singleOrNull { (slots.isEmpty() || it.slot in slots) && (subs.isEmpty() || it.id in subs) }
+        ?: return result("conflict")
+    return result("matched").put("slot",sim.slot).put("sub",sim.id)
 }

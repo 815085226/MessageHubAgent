@@ -32,9 +32,37 @@ class SimProbeTest {
         assertEquals(-2,clues("subId" to 1,"subscription" to "2").getInt("sub"))
         assertEquals(-1,clues("slot" to 32).getInt("slot"))
         assertEquals(-1,clues("sub_id" to Int.MAX_VALUE).getInt("sub"))
-        assertEquals(-1,clues("android.subText" to "SIM 1 or SIM 2").getInt("label"))
+        assertEquals(-2,clues("android.subText" to "SIM 1 or SIM 2").getInt("label"))
         val repeated = simClues({ sims + sims.first() },mapOf("recipient" to "62812345678")::get)
         assertEquals(-1,repeated.getInt("recipient"))
+    }
+
+    private fun route(meta: JSONObject, scope: String="pair", msg: JSONObject=JSONObject(), active: List<Sim> = sims) =
+        noticeRoute(JSONObject().put("message",msg).put("notification",meta),scope,active)
+
+    @Test fun sameCarrierAndReversedSubscription() {
+        val active = sims.map { it.copy(carrier="Telkomsel") }
+        for (label in listOf("1: Telkomsel","\u200e1：Telkomsel","SIM 1")) {
+            val meta = simClues({ active },mapOf("android.subText" to label)::get)
+            assertFalse(meta.toString().contains("Telkomsel"))
+            val result = route(meta,active=active)
+            assertEquals("matched",result.getString("state"))
+            assertEquals(0,result.getInt("slot"))
+            assertEquals(2,result.getInt("sub"))
+        }
+    }
+
+    @Test fun ambiguousHistoryAndWeakOrInconsistentLabels() {
+        val first = clues("android.subText" to "1: A")
+        assertEquals("missing",route(first,"history").getString("state"))
+        assertEquals(1,route(first,"history",clues("subId" to 1)).getInt("slot"))
+        assertEquals("conflict",route(first,msg=clues("subId" to 1)).getString("state"))
+        assertEquals("conflict",route(clues("android.subText" to "1: B")).getString("state"))
+        assertEquals("unavailable",route(first,active=sims+sims.first()).getString("state"))
+        for (s in listOf("A","on SIM 2 today","1","08123456789","")) {
+            assertEquals("missing",route(clues("android.subText" to s)).getString("state"))
+        }
+        assertEquals("missing",route(clues("android.text" to "1: A")).getString("state"))
     }
 
     @Test fun legacyRetryOnlyOnUnsupportedProbe() {
