@@ -50,14 +50,15 @@ class MessageListener : NotificationListenerService() {
     }
 
     private data class Entry(val time: Long, val sender: String?, val body: String,
-                             val uri: android.net.Uri? = null, val type: String? = null)
+                             val uri: android.net.Uri? = null, val type: String? = null,
+                             val extras: android.os.Bundle? = null)
 
     @Suppress("DEPRECATION")
     private fun styleEntries(n: Notification, trace: NoticeTrace): List<Entry> {
         trace.mark(NoticeSignal.style)
         val compat = runCatching {
             NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)?.messages.orEmpty().map {
-                Entry(it.timestamp,it.person?.name?.toString(),it.text?.toString().orEmpty(),it.dataUri,it.dataMimeType)
+                Entry(it.timestamp,it.person?.name?.toString(),it.text?.toString().orEmpty(),it.dataUri,it.dataMimeType,it.extras)
             }
         }.onFailure { trace.mark(NoticeSignal.badStyle) }.getOrDefault(emptyList())
         if (compat.isNotEmpty()) return compat
@@ -66,7 +67,7 @@ class MessageListener : NotificationListenerService() {
                 val bundles = n.extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: emptyArray()
                 Notification.MessagingStyle.Message.getMessagesFromBundleArray(bundles).map {
                     Entry(it.timestamp,it.senderPerson?.name?.toString() ?: it.sender?.toString(),
-                        it.text?.toString().orEmpty(),it.dataUri,it.dataMimeType)
+                        it.text?.toString().orEmpty(),it.dataUri,it.dataMimeType,it.extras)
                 }
             }.onFailure { trace.mark(NoticeSignal.badStyle) }.getOrDefault(emptyList())
             if (native.isNotEmpty()) {
@@ -132,8 +133,10 @@ class MessageListener : NotificationListenerService() {
         }
         val previewAt = if (big) previewIndex(entries.map { Triple(it.time,it.sender,it.body) }) else -1
         if (big && previewAt<0) trace.mark(NoticeSignal.noPreviewTarget)
+        val sims by lazy { snapshot() }
         return entries.mapIndexedNotNull { index, part ->
             val item = extract(sbn,part,epoch,now,big,index==previewAt,trace)
+            if (item!=null) item.put("simProbe",simProbe(part.extras,e,entries.size>1) { sims })
             if (item!=null && messages.isEmpty() && (style || n.category==null || body.isBlank() || lines.isNotEmpty()))
                 trace.mark(NoticeSignal.fallback)
             item

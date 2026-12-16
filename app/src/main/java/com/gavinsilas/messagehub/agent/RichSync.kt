@@ -50,6 +50,22 @@ fun mmsEntry(s: Sample, sims: List<Sim>, start: Long, through: Long): JSONObject
     return row
 }
 
+// Older servers reject unrecognised fields before ingestion. Preserve keys and media.
+internal fun postObservations(items: JSONArray, post: (String) -> JSONObject): JSONObject {
+    val payload = JSONObject().put("items",items)
+    return try {
+        post(payload.toString())
+    } catch (e: SyncHttpError) {
+        if (e.code != 422) throw e
+        var changed = false
+        for (i in 0 until items.length()) {
+            if (items.getJSONObject(i).remove("simProbe") != null) changed = true
+        }
+        if (!changed) throw e
+        post(payload.toString())
+    }
+}
+
 fun acceptedEvents(items: JSONArray, result: JSONObject): List<String> {
     val keys=result.getJSONArray("accepted")
     val events=result.getJSONArray("events")
@@ -112,7 +128,10 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
 
     private fun send(epoch: Long, items: JSONArray): Pair<List<String>,JSONObject> {
         if (epoch!=start) throw IOException("paused")
-        val result = agent.post("observations",JSONObject().put("items",items).toString())
+        val result = postObservations(items) { payload ->
+            if (epoch!=start) throw IOException("paused")
+            agent.post("observations",payload)
+        }
         return acceptedEvents(items,result) to result
     }
 
