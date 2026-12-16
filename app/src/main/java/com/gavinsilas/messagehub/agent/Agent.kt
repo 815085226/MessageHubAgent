@@ -154,6 +154,7 @@ class Agent(val context: Context) {
                 ComponentName(context, MessageListener::class.java)) == true
         } else context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
         val beat = queue.stats().put("seq",seq).put("version",BuildConfig.VERSION_NAME)
+            .put("build",BuildConfig.VERSION_CODE).put("upgrade",Updater.report(this))
             .put("policy",policy.optInt("version")).put("mode",if (foreground) "foreground" else "background")
             .put("richSync",rich.mode).put("autoPending",rich.count())
             .put("lastRichSync",prefs.getLong("lastRichSync",0)).put("autoError",syncErrors())
@@ -167,11 +168,20 @@ class Agent(val context: Context) {
             beat.put("images",images.snapshot())
             beat.put("bytes",beat.getLong("bytes")+noticeCache.bytes())
         }
-        val next = post("beat",beat.toString())
+        val next = try {
+            post("beat",beat.toString())
+        } catch (e: SyncHttpError) {
+            // A rolled-back server rejects unknown fields before processing the sequence.
+            if (e.code != 422) throw e
+            beat.remove("build")
+            beat.remove("upgrade")
+            post("beat",beat.toString())
+        }
         val rule = next.getJSONObject("policy")
         require(rule.getInt("days") in 1..30 && rule.getInt("previewMiB") in 1..200 &&
             rule.getInt("totalMiB") in 32..4096 && rule.getInt("previewMiB") <= rule.getInt("totalMiB"))
         prefs.edit { putString("config", next.toString()) }
+        runCatching { Updater.schedule(this) }
         val previews = beat.getLong("previews")
         val used = beat.getLong("bytes") + previews
         val pressure = capacityHint(used,rule.getInt("totalMiB")*MIB)

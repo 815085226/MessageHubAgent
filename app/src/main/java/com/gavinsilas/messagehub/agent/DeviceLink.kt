@@ -101,6 +101,7 @@ fun DeviceLink(agent: Agent, authorize: () -> Unit, change: () -> Unit) {
         }
         Text(if (agent.policy.optBoolean("rack")) "前台值守 · 目标 60 秒" else "普通模式 · 约 15 分钟")
         if (cfg.has("seen")) Text("最后心跳 ${testTime(cfg.getLong("seen"))}")
+        UpdatePanel(agent)
     }
     val needsScope = !agent.rich.confirmed || !agent.sms.scopeConfirmed
     Text("新增消息自动同步",style = MaterialTheme.typography.titleMedium)
