@@ -22,18 +22,12 @@ class MessageListener : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        val kind = when (sbn.packageName) {
-            "com.google.android.apps.messaging" -> "Google 信息"
-            "com.whatsapp" -> "WhatsApp"
-            "com.whatsapp.w4b" -> "WhatsApp Business"
-            else -> return
-        }
+        if (!acceptsNotification(sbn.packageName)) return
         val rich = agent.rich
-        val epoch = if (kind=="Google 信息") rich.start else 0L
-        if (!db.recording && epoch==0L) return
+        val epoch = rich.start
+        if (epoch <= 0) return
         val at = System.currentTimeMillis()
-        val sims = if (kind == "Google 信息") snapshot() else emptyList()
-        db.capture(onReceive = {
+        db.dispatch {
             if (epoch>0 && epoch==rich.start) {
                 val trace = NoticeTrace()
                 trace.mark(NoticeSignal.callback)
@@ -52,9 +46,6 @@ class MessageListener : NotificationListenerService() {
                 }
                 if (epoch==rich.start) agent.images.record(trace,at)
             }
-        }) {
-            val item = snapshot(sbn, kind)
-            if (kind == "Google 信息") item.observed(sims, at, true) else item
         }
     }
 
@@ -203,60 +194,4 @@ class MessageListener : NotificationListenerService() {
         return (picture ?: (icon?.loadDrawable(this) as? BitmapDrawable)?.bitmap)?.thumbnail()
     }
 
-    @Suppress("DEPRECATION")
-    private fun snapshot(sbn: StatusBarNotification, kind: String): Sample {
-        val n = sbn.notification
-        val extras = n.extras
-        fun text(key: String) = extras.getCharSequence(key)?.toString().orEmpty()
-        val style = if (extras.containsKey(Notification.EXTRA_MESSAGES)) {
-            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
-        } else null
-        val messages = style?.messages.orEmpty()
-        val body = messages.joinToString("\n") { it.text?.toString().orEmpty() }
-            .ifBlank { text(Notification.EXTRA_BIG_TEXT) }
-            .ifBlank { text(Notification.EXTRA_TEXT) }
-            .ifBlank { extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.joinToString("\n").orEmpty() }
-        val media = messages.filter { it.dataUri != null }
-        val images = media.filter { it.dataMimeType?.startsWith("image/") == true }
-        val fields = buildMap {
-            fun field(key: String, value: Any?) {
-                if (value != null && value.toString().isNotBlank()) put(key, value.toString())
-            }
-            field("package", sbn.packageName)
-            field("key", sbn.key)
-            field("tag", sbn.tag)
-            field("user", sbn.user)
-            field("channel", n.channelId)
-            field("group", sbn.groupKey)
-            field("shortcut", n.shortcutId)
-            if (Build.VERSION.SDK_INT >= 30) {
-                field("conversation", currentRanking?.let { rankingMap ->
-                    val ranking = Ranking()
-                    if (rankingMap.getRanking(sbn.key, ranking)) ranking.channel?.conversationId else null
-                })
-            }
-            field("subText", text(Notification.EXTRA_SUB_TEXT))
-            field("conversationTitle", style?.conversationTitle)
-            field("summary", n.flags and Notification.FLAG_GROUP_SUMMARY != 0)
-            field("messages", messages.size)
-            messages.forEachIndexed { index, part ->
-                field("sender ${index + 1}", part.person?.name)
-                field("time ${index + 1}", part.timestamp)
-            }
-            field("mediaCount", media.size)
-            field("imageCount", images.size)
-            field("MIME", media.joinToString { it.dataMimeType ?: "unknown" })
-            field("extraKeys", extras.keySet().sorted().joinToString())
-            field("actions", n.actions?.joinToString { it.title.toString() })
-        }.toMutableMap()
-        var image = images.asReversed().firstNotNullOfOrNull { it.dataUri?.let(::preview) }
-        if (image != null) {
-            fields["preview"] = "通知消息附件（缩略图）"
-        } else {
-            image = runCatching { bigPreview(n) }.getOrNull()
-            if (image != null) fields["preview"] = "通知大图（缩略图）"
-        }
-        return Sample(kind, sbn.postTime, text(Notification.EXTRA_TITLE), body,
-            fields = fields, image = image)
-    }
 }

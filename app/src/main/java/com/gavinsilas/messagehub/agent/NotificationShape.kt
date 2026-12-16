@@ -70,3 +70,6 @@ internal fun eligibleNoticeImage(scheme: String?, type: String?, body: String, t
     trace.mark(imageUri)
     return true
 }
+
+internal fun acceptsNotification(packageName: String?) =
+    packageName == "com.google.android.apps.messaging"

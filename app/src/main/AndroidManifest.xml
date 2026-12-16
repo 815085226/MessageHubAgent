@@ -12,7 +12,6 @@
 
     <queries>
         <package android:name="com.google.android.apps.messaging" />
-        <package android:name="com.whatsapp" />
     </queries>
 
     <application

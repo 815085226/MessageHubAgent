@@ -67,6 +67,7 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
     val confirmed get() = prefs.getBoolean("richScope",false)
     val mode get() = if (!confirmed) "confirm" else agent.sms.mode
     val start get() = if (mode=="on") prefs.getLong("richStart",0) else 0L
+    val changes = MutableStateFlow(0)
     val status = MutableStateFlow(prefs.getString("autoError","").orEmpty())
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -101,6 +102,7 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
             }
             if (writableDatabase.insertWithOnConflict("pending",null,values,SQLiteDatabase.CONFLICT_IGNORE)!=-1L) added++
         }
+        if (added > 0) changes.value++
         agent.sms.wake()
         return added
     }
@@ -251,7 +253,7 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
         synchronized(this) {
             if (epoch!=start) return false
             prefs.edit { putString("autoError",error) }
-            status.value=error.ifBlank { "上次通知与彩信检查 · ${testTime(through)}" }
+            status.value=error.ifBlank { "上次通知与彩信检查 · ${syncTime(through)}" }
         }
         return retry
     }

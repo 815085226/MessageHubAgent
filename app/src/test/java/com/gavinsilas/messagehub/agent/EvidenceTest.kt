@@ -5,20 +5,6 @@ import org.junit.Test
 import java.io.ByteArrayOutputStream
 
 class EvidenceTest {
-    private val sims = listOf(Sim(11, 0, "", "1234567"), Sim(12, 1, "", "7654321"))
-    private val event = Sample("SMS 广播", 1, "sender", "hello", 11, mapOf("slotIndex" to "0"))
-
-    @Test fun radioEvidenceSeparatesConflictAndTime() {
-        val normal = event.observed(sims, 5, true)
-        assertEquals("1234567", normal.fields["numberCandidate"])
-        assertTrue(normal.fields.getValue("slotEvidence").startsWith("事件时 SIM1"))
-        for (id in listOf(null, 12, -1, Int.MAX_VALUE, 50))
-            assertNull(event.copy(sub = id).observed(sims, 6, true).fields["numberCandidate"])
-        assertNull(event.observed(sims + sims.first(), 5, true).fields["numberCandidate"])
-        assertEquals("read", event.observed(sims, 7, false).fields["snapshotType"])
-        assertFalse(report(sims, listOf(normal), 35).contains("1234567"))
-    }
-
     @Test fun onlySingleRecipientIsUseful() {
         assertEquals("+1234567", recipientEvidence(listOf("+1234567/TYPE=PLMN"), 0)["recipientAddress"])
         assertNull(recipientEvidence(listOf("insert-address-token"), 0)["recipientAddress"])

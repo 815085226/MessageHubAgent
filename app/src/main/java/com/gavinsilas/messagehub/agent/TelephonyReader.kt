@@ -29,7 +29,7 @@ class SmsReceiver : BroadcastReceiver() {
         val agent = Agent.get(context)
         agent.sms.wake()
         val epoch = agent.rich.start
-        if (!db.recording && epoch==0L) return
+        if (epoch<=0L) return
         val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent)
         val first = parts.firstOrNull() ?: return
         val received = System.currentTimeMillis()
@@ -38,7 +38,6 @@ class SmsReceiver : BroadcastReceiver() {
         val slot = intent.getIntExtra("android.telephony.extra.SLOT_INDEX", intent.getIntExtra("slot", -1))
         val snapshot = context.snapshot()
         if (agent.enabled && agent.paired && snapshot.isNotEmpty()) agent.journal.remember(snapshot,received)
-        val pending = goAsync()
         val fields = buildMap {
             if (slot >= 0) put("slotIndex", slot.toString())
             put("parts", parts.size.toString())
@@ -46,23 +45,19 @@ class SmsReceiver : BroadcastReceiver() {
         }
         val sample = Sample("SMS 广播", received, first.originatingAddress.orEmpty(),
             parts.joinToString("") { it.messageBody.orEmpty() }, sub, fields)
-        val marker = if (epoch>0) markerEntry(sample,snapshot) else null
-        db.capture(done = { pending.finish() }, onReceive = {
-            if (marker != null) agent.rich.enqueue(epoch,listOf(marker))
-        }) {
-            val observed=sample.observed(snapshot,received,true)
-            if (marker==null) observed else observed.copy(fields=observed.fields+("eventKey" to marker.getString("key")))
-        }
+        val marker = markerEntry(sample,snapshot) ?: return
+        val pending = goAsync()
+        db.dispatch(done = { pending.finish() }) { agent.rich.enqueue(epoch,listOf(marker)) }
     }
 }
 
 fun Context.snapshot() = try { readSims() } catch (_: RuntimeException) { emptyList<Sim>() }
 
-fun Context.readSms(since: Long = 0): List<Sample> = buildList {
+fun Context.readSms(since: Long): List<Sample> = buildList {
     checkNotNull(contentResolver.query(Telephony.Sms.Inbox.CONTENT_URI,
         arrayOf("_id", "date", "address", "body", "sub_id"), "date >= ?", arrayOf(since.toString()), "date DESC, _id DESC")) { "短信收件箱暂不可读" }
         .use { rows ->
-            while ((since > 0 || size < 60) && rows.moveToNext()) {
+            while (rows.moveToNext()) {
                 add(Sample("SMS 收件箱", rows.getLong(1), rows.getString(2).orEmpty(),
                     rows.getString(3).orEmpty(), rows.getString(4)?.toIntOrNull()?.takeIf { it >= 0 },
                     mapOf("id" to rows.getString(0))))
@@ -70,10 +65,10 @@ fun Context.readSms(since: Long = 0): List<Sample> = buildList {
         }
 }
 
-fun Context.readMms(limit: Int = 15, since: Long = 0): List<Sample> = buildList {
+fun Context.readMms(since: Long): List<Sample> = buildList {
     checkNotNull(contentResolver.query(Telephony.Mms.Inbox.CONTENT_URI,
         arrayOf("_id", "date", "sub", "sub_id"), "date >= ?", arrayOf((since / 1000).toString()), "date DESC, _id DESC")) { "系统彩信收件箱暂不可读" }.use { rows ->
-        while ((since > 0 || size < limit) && rows.moveToNext()) {
+        while (rows.moveToNext()) {
             val id = rows.getLong(0)
             val base = ContentUris.withAppendedId(Telephony.Mms.CONTENT_URI, id)
             var sender: String? = null
@@ -92,7 +87,6 @@ fun Context.readMms(limit: Int = 15, since: Long = 0): List<Sample> = buildList 
             }
             val text = mutableListOf<String>()
             rows.getString(2)?.takeIf { it.isNotBlank() }?.let(text::add)
-            val media = mutableListOf<String>()
             val images = mutableListOf<ImagePart>()
             contentResolver.query(Uri.withAppendedPath(base, "part"),
                 arrayOf("_id", "ct", "text", "seq"), null, null, "seq ASC, _id ASC")?.use { parts ->
@@ -102,7 +96,6 @@ fun Context.readMms(limit: Int = 15, since: Long = 0): List<Sample> = buildList 
                         "application/smil" -> continue
                         "text/plain" -> parts.getString(2)?.let(text::add)
                         else -> {
-                            media.add(type)
                             if (type.startsWith("image/", ignoreCase = true)) {
                                 images.add(ImagePart(parts.getLong(0), type, parts.getInt(3)))
                             }
@@ -112,11 +105,7 @@ fun Context.readMms(limit: Int = 15, since: Long = 0): List<Sample> = buildList 
             }
             val fields = buildMap {
                 put("id", id.toString())
-                put("mediaCount", media.size.toString())
                 putAll(recipientEvidence(recipients, copies))
-                put("imageCount", images.size.toString())
-                images.forEachIndexed { i, part -> put("picture${i + 1}", "${part.id} · ${part.mime} · seq ${part.order}") }
-                if (media.isNotEmpty()) put("MIME", media.joinToString())
             }
             add(Sample("MMS 收件箱", rows.getLong(1) * 1000, sender.orEmpty(), text.joinToString("\n"),
                 rows.getString(3)?.toIntOrNull()?.takeIf { it >= 0 }, fields, parts = images))

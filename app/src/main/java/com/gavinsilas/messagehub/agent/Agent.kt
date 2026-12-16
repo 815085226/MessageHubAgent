@@ -214,7 +214,7 @@ class Agent(val context: Context) {
             .put("lastRichSync",prefs.getLong("lastRichSync",0)).put("autoError",syncErrors())
             .put("smsSync",sms.mode).put("lastSmsSync",prefs.getLong("smsThrough",0))
             .put("sms",context.allowed(READ_SMS) && context.allowed(RECEIVE_SMS)).put("notifications",access)
-            .put("listener",db.listening.value && access).put("recording",db.recording).put("sims",simCount)
+            .put("listener",db.listening.value && access).put("recording",false).put("sims",simCount)
             .put("previews",db.previewBytes()).put("cleared",prefs.getLong("cleared",0))
             .put("synced",prefs.getLong("synced",0)).put("error",prefs.getString("error",""))
         if (config.optBoolean("healthV1")) {
@@ -266,13 +266,13 @@ class Agent(val context: Context) {
         var retry = false
         try {
             if (!paired && !register()) {
-                state.value = "待管理员认领 · 有效至 ${testTime(config.getLong("expires"))}"
+                state.value = "待管理员认领 · 有效至 ${syncTime(config.getLong("expires"))}"
                 return false
             }
             sms.boundary(); rich.boundary(); watchInbox()
             val radio = if (context.allowed(READ_PHONE_STATE)) runCatching { context.readSims() }.getOrNull() else null
             val sims = radio.orEmpty()
-            if ((db.recording || sms.active) && radio != null) journal.remember(radio,System.currentTimeMillis())
+            if (sms.active && radio != null) journal.remember(radio,System.currentTimeMillis())
             // Fetch policy before sending any payload. Report the actual cursors after both scans.
             var seen = heartbeat(foreground,sims.size)
             if (!enabled) return false
@@ -288,7 +288,7 @@ class Agent(val context: Context) {
             if (enabled && (sms.active || retry)) seen = heartbeat(foreground,sims.size)
             if (enabled) state.value = when {
                 policy.optBoolean("wifi") && !wifi() -> "心跳成功 · 等待 Wi-Fi 同步"
-                else -> syncErrors().ifBlank { "心跳成功 · ${testTime(seen)}" }
+                else -> syncErrors().ifBlank { "心跳成功 · ${syncTime(seen)}" }
             }
         } catch (e: Exception) {
             retry = retry || e.transientSyncFailure()

@@ -46,7 +46,7 @@ class Outbox(private val agent: Agent) {
         val job = JSONObject(AtomicFile(File(dir,"job")).readFully().decodeToString())
         val parts = job.getJSONObject("parts")
         var free = agent.policy.optInt("totalMiB",512)*MIB - stats().getLong("bytes") -
-            agent.db.events().sumOf { it.previewBytes }
+            agent.db.previewBytes()
         for (part in parts.keys()) {
             val file = File(dir,part)
             if (file.exists()) continue
@@ -65,38 +65,7 @@ class Outbox(private val agent: Agent) {
         }
     }
 
-    // Store only the exact selection approved in the dialog. Once committed, only verified receipts release files.
-    @Synchronized fun submit(body: String, attachments: Map<Long, String>): Long {
-        val task = File(root,"${System.currentTimeMillis()}-${sha(body.toByteArray())}")
-        val metadata = JSONObject()
-        val samples = JSONObject(body).getJSONArray("samples")
-        val bodyBytes = body.toByteArray().size
-        val limit = agent.policy.optInt("totalMiB",512)*MIB
-        val used = stats().getLong("bytes") + agent.db.events().sumOf { it.previewBytes } + bodyBytes
-        if (used >= limit || root.usableSpace < bodyBytes+16*MIB) throw IOException("capacity")
-        task.mkdirs()
-        try {
-            for (i in 0 until samples.length()) {
-                val sample = samples.getJSONObject(i)
-                if (sample.getString("kind") != "MMS 收件箱") continue
-                val fields = sample.getJSONObject("fields")
-                for (key in fields.keys().asSequence().filter { it.startsWith("picture") }) {
-                    val part = fields.getString(key).substringBefore(" · ").toLong()
-                    val original = attachments[part] ?: continue
-                    val proof = source(part.toString()).use { copyAndHash(it,maxBytes=32*MIB) }
-                    metadata.put(part.toString(),JSONObject().put("index",i).put("source",original)
-                        .put("size",proof.size).put("sha256",proof.sha256))
-                }
-            }
-            save(File(task,"body"),body)
-            save(File(task,"job"),JSONObject().put("parts",metadata).toString())
-        } catch (e: Exception) {
-            task.deleteRecursively()
-            throw IOException(e.message ?: "empty",e)
-        }
-        return attempt(task).also { if (transient) agent.enqueueRecovery(30) }
-    }
-
+    // Drain only reports already approved before v0.4.0.
     private var transient = false
 
     private fun attempt(dir: File): Long {
@@ -120,9 +89,6 @@ class Outbox(private val agent: Agent) {
             return 0L
         }
         return try {
-            if (agent.db.recording && agent.context.allowed(android.Manifest.permission.READ_PHONE_STATE)) {
-                runCatching { agent.context.readSims() }.getOrNull()?.let { agent.journal.remember(it,System.currentTimeMillis()) }
-            }
             agent.flushRadio()
             val file = File(dir,"job")
             val job = JSONObject(AtomicFile(file).readFully().decodeToString())

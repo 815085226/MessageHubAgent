@@ -116,7 +116,7 @@ class SmsSync(private val agent: Agent) {
             synchronized(this) {
                 if (!current()) return false
                 prefs.edit { putLong("smsThrough",through); putStringSet("smsSeen",recent); remove("smsError") }
-                status.value = "上次同步检查 · ${testTime(through)}"
+                status.value = "上次同步检查 · ${syncTime(through)}"
             }
             return false
         } catch (e: Exception) {

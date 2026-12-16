@@ -69,3 +69,12 @@ class NotificationShapeTest {
         for (key in listOf("private","secret","content")) assertFalse(state.toString().contains(key))
     }
 }
+
+class NotificationSourceTest {
+    @Test fun onlyGoogleMessagesIsEligible() {
+        assertTrue(acceptsNotification("com.google.android.apps.messaging"))
+        for (source in listOf(null, "", "com.whatsapp", "com.whatsapp.w4b",
+            "com.google.android.apps.messaging.other"))
+            assertFalse(acceptsNotification(source))
+    }
+}
