@@ -1,12 +1,20 @@
-# Message Hub Agent 0.4.1
+# Message Hub Agent 0.4.2
 
-版本码 17，沿用原调试签名。
+版本码 18，沿用原调试签名。
 
-[下载真机测试包 MessageHub-Agent-v0.4.1.apk](https://github.com/815085226/MessageHubAgent/releases/download/v0.4.1/MessageHub-Agent-v0.4.1.apk)
+[下载真机测试包 MessageHub-Agent-v0.4.2.apk](https://github.com/815085226/MessageHubAgent/releases/download/v0.4.2/MessageHub-Agent-v0.4.2.apk)
 
-SHA-256 `8cd063e216d2d515788608f270087b1d2686d4fe71ce6f269ade95768016f63d`
+SHA-256 `be5400496eb2b52a9efddda884eced399d6da936f97f2dedcf914c4eae6ab228`
 
 Android 8.0 及以上。供已授权的测试手机使用。APK 内置服务域名，不包含共享令牌、管理员凭据和私钥。
+
+## v0.4.2 RCS 存储与卡槽诊断
+
+仅在已授权的专用测试设备上使用。覆盖安装沿用原签名与权限。设备管理中的「RCS 诊断对比」展示系统构建、默认短信应用类别、自动时间、省电状态和当前 Google 信息版本。手机在同一授权时间窗口比较 MMS 总表收件行和收件箱的 ID 集合，其他消息箱只统计数量。过滤统计包括起点前、未来时间、空内容、无效 ID 和图片部件。通知时间异常从本版开始累计，超前信息仍按原规则过滤。
+
+通知图片来源分为系统 MMS、Google 信息和其他。仅对系统 MMS 部件链接检查其所属收件消息、时间、订阅与当前活动卡槽。通知用户号码和运营商标签只在本机匹配。不上报原始 URI、用户号码或标签文本，不自动更改接收号码。升级前的数据不会自动补齐这些线索。
+
+真机对照时选择两台同型号设备，按卡发送带独立编号的纯文字、纯图片和图文。对比设备页的扫描范围、总表收件差异及系统图片部件，在收件箱详情核对反查结果。诊断字段不可用时仍可同步消息。
 
 ## v0.4.1 SIM 识别诊断
 

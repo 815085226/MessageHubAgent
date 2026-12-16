@@ -232,15 +232,17 @@ class Agent(val context: Context) {
             // A rolled-back server rejects unknown fields before processing the sequence.
             if (e.code != 422) throw e
             // Keep the 0.3.7 update channel when only the new counter schema is rejected.
-            val health = beat.remove("wifiWait") != null
-            beat.remove("networkBack")
+            val storage = beat.optJSONObject("images")?.remove("storage") != null
             fun compatibleBeat(): JSONObject? = try {
                 post("beat",beat.toString())
             } catch (old: SyncHttpError) {
                 if (old.code!=422) throw old
                 null
             }
-            (if (health) compatibleBeat() else null) ?: (if (beat.optJSONObject("images")?.remove("structure") != null)
+            (if (storage) compatibleBeat() else null) ?: run {
+                beat.remove("networkBack")
+                if (beat.remove("wifiWait")!=null) compatibleBeat() else null
+            } ?: (if (beat.optJSONObject("images")?.remove("structure") != null)
                 compatibleBeat() else null) ?: run {
                 beat.remove("build")
                 beat.remove("upgrade")

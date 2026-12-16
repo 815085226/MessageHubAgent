@@ -51,23 +51,28 @@ class MessageListener : NotificationListenerService() {
 
     private data class Entry(val time: Long, val sender: String?, val body: String,
                              val uri: android.net.Uri? = null, val type: String? = null,
-                             val extras: android.os.Bundle? = null)
+                             val extras: android.os.Bundle? = null, val self: String? = null)
 
     @Suppress("DEPRECATION")
     private fun styleEntries(n: Notification, trace: NoticeTrace): List<Entry> {
         trace.mark(NoticeSignal.style)
         val compat = runCatching {
-            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)?.messages.orEmpty().map {
-                Entry(it.timestamp,it.person?.name?.toString(),it.text?.toString().orEmpty(),it.dataUri,it.dataMimeType,it.extras)
+            val style=NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
+            val self=runCatching { style?.user?.uri }.getOrNull()
+            style?.messages.orEmpty().map {
+                Entry(it.timestamp,it.person?.name?.toString(),it.text?.toString().orEmpty(),it.dataUri,it.dataMimeType,it.extras,self)
             }
         }.onFailure { trace.mark(NoticeSignal.badStyle) }.getOrDefault(emptyList())
         if (compat.isNotEmpty()) return compat
         if (Build.VERSION.SDK_INT >= 30) {
             val native = runCatching {
                 val bundles = n.extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: emptyArray()
+                val self=runCatching {
+                    n.extras.getParcelable<android.app.Person>(Notification.EXTRA_MESSAGING_PERSON)?.uri
+                }.getOrNull()
                 Notification.MessagingStyle.Message.getMessagesFromBundleArray(bundles).map {
                     Entry(it.timestamp,it.senderPerson?.name?.toString() ?: it.sender?.toString(),
-                        it.text?.toString().orEmpty(),it.dataUri,it.dataMimeType,it.extras)
+                        it.text?.toString().orEmpty(),it.dataUri,it.dataMimeType,it.extras,self)
                 }
             }.onFailure { trace.mark(NoticeSignal.badStyle) }.getOrDefault(emptyList())
             if (native.isNotEmpty()) {
@@ -136,7 +141,12 @@ class MessageListener : NotificationListenerService() {
         val sims by lazy { snapshot() }
         return entries.mapIndexedNotNull { index, part ->
             val item = extract(sbn,part,epoch,now,big,index==previewAt,trace)
-            if (item!=null) item.put("simProbe",simProbe(part.extras,e,entries.size>1) { sims })
+            if (item!=null) {
+                val probe=simProbe(part.extras,e,entries.size>1) { sims }
+                probe.put("selfSlot",selfSlot(part.self) { sims })
+                probe.put("attachment",item.remove("attachmentProbe"))
+                item.put("simProbe",probe)
+            }
             if (item!=null && messages.isEmpty() && (style || n.category==null || body.isBlank() || lines.isNotEmpty()))
                 trace.mark(NoticeSignal.fallback)
             item
@@ -165,6 +175,7 @@ class MessageListener : NotificationListenerService() {
         val image = allowed && (uri!=null || previewTarget)
         noticeFilter(sender,time,epoch,now,body,image)?.let {
             stats.add(it)
+            if (it=="outside") stats.timeRejected(time,epoch,now)
             trace.mark(when (it) {
                 "senderMissing" -> NoticeSignal.noSender
                 "outside" -> NoticeSignal.oldTime
@@ -177,6 +188,9 @@ class MessageListener : NotificationListenerService() {
             val preview = if (previewTarget) ({ bigPreview(sbn.notification) }) else null
             runCatching { agent.noticeCache.capture(epoch,item,uri,preview) }
                 .onFailure { stats.add("errors"); item.put("media","unreadable") }
+            if (uri!=null && epoch==agent.rich.start) {
+                item.put("attachmentProbe",attachmentProbe(uri,time,epoch,now) { snapshot() })
+            }
             when (item.optString("media")) {
                 "attachment" -> trace.mark(NoticeSignal.attachment)
                 "preview" -> trace.mark(NoticeSignal.preview)

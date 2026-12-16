@@ -31,10 +31,12 @@ fun markerEntry(s: Sample, sims: List<Sim>): JSONObject? {
         .put("time",s.time).put("sub",sub).put("slot",slot)
 }
 
+internal fun ImagePart.validMmsImage() = id > 0 && mime.lowercase().matches(Regex("""image/[a-z0-9.+_-]{1,64}"""))
+
 fun mmsEntry(s: Sample, sims: List<Sim>, start: Long, through: Long): JSONObject? {
     if (s.kind != "MMS 收件箱" || start <= 0 || s.time !in start..through) return null
     val id = s.fields["id"]?.toLongOrNull()?.takeIf { it>0 } ?: return null
-    val parts = s.parts.filter { it.id > 0 && it.mime.lowercase().matches(Regex("""image/[a-z0-9.+_-]{1,64}""")) }
+    val parts = s.parts.filter { it.validMmsImage() }
     if (s.body.isBlank() && parts.isEmpty()) return null
     val row = JSONObject().put("kind","mms").put("key",id.toString()).put("time",s.time)
         .put("sender",s.title.take(500)).put("body",s.body.take(65536))
@@ -225,8 +227,11 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
         }
         try { flush(epoch,::failed) } catch (e: Exception) { failed(e,"通知或核验待重试") }
         try {
-            val rows=agent.context.readMms(since=from).filter { it.time in from..through }
-            agent.images.scan(rows.size,rows.sumOf { it.parts.size })
+            val raw=agent.context.readMms(since=from)
+            val rows=raw.filter { it.time in from..through }
+            val scan=agent.context.storageScan(from,through,raw,rows)
+            if (epoch!=start) return false
+            agent.images.scan(rows.size,rows.sumOf { it.parts.size },scan)
             for (s in rows.asReversed()) {
                 if (retry) break
                 if (epoch!=start) return false
@@ -240,6 +245,7 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
                         val done=(0 until (saved?.length() ?: 0)).map { saved!!.getString(it) }.toSet()
                         var incomplete=false
                         for (part in s.parts) {
+                            if (!part.validMmsImage()) continue
                             if (part.id.toString() in done) continue
                             try { uploadPart(epoch,event,part) }
                             catch (e: Exception) {

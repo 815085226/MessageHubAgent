@@ -63,7 +63,17 @@ class ImageStats(private val agent: Agent) {
             if (key=="callbacks") put("last",System.currentTimeMillis())
         }
     }
-    fun scan(rows: Int, parts: Int) { update { put("rows",rows); put("parts",parts) } }
+    fun scan(rows: Int, parts: Int, data: JSONObject) {
+        update { put("rows",rows); put("parts",parts); put("storageScan",data) }
+    }
+
+    private fun JSONObject.timing(): JSONObject = optJSONObject("timeFilter")
+        ?: JSONObject().put("since",System.currentTimeMillis()).also { put("timeFilter",it) }
+
+    fun timeRejected(time: Long, epoch: Long, now: Long) {
+        val key = timeReason(time,epoch,now) ?: return
+        update { timing().apply { put(key,optLong(key)+1) } }
+    }
     internal fun record(trace: NoticeTrace, at: Long) {
         update {
             val structure = optJSONObject("structure") ?: emptyStructure(at)
@@ -73,7 +83,12 @@ class ImageStats(private val agent: Agent) {
     }
     fun snapshot() = update {
         if (!has("structure")) put("structure",emptyStructure(System.currentTimeMillis()))
-    }.put("enabled",consent > 0)
+        timing()
+    }.apply {
+        put("enabled",consent > 0)
+        val info=agent.context.storageInfo().put("timing",remove("timeFilter"))
+        put("storage",info.put("scan",remove("storageScan")))
+    }
     @Synchronized fun reset() { prefs.edit { remove("imageStats") } }
 }
 
