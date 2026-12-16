@@ -155,6 +155,7 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
                     } catch (e: Exception) {
                         agent.images.add("failed")
                         failed(e,"通知图片待重试")
+                        if (e.transientSyncFailure()) return
                         continue
                     }
                 }
@@ -199,13 +200,14 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
         var retry=false
         fun failed(e: Exception, message: String) {
             retry = retry || e.transientSyncFailure()
-            error = message
+            error = e.syncReason(message)
         }
         try { flush(epoch,::failed) } catch (e: Exception) { failed(e,"通知或核验待重试") }
         try {
             val rows=agent.context.readMms(since=from).filter { it.time in from..through }
             agent.images.scan(rows.size,rows.sumOf { it.parts.size })
             for (s in rows.asReversed()) {
+                if (retry) break
                 if (epoch!=start) return false
                 val item=mmsEntry(s,sims,epoch,through) ?: continue
                 val hash=sha(item.toString().toByteArray())
@@ -223,6 +225,7 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
                                 waiting++
                                 incomplete=true
                                 failed(e,if(e.message=="large") "图片超过 32 MiB" else "图片未上传，请保留系统原件")
+                                if (retry) break
                             }
                         }
                         if (incomplete) continue
@@ -240,8 +243,8 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
                         putLong("mmsThrough",through)
                         putLong("lastRichSync",through)
                     }
-                    putStringSet("mmsSeen",recent)
-                    putInt("pendingImages",waiting)
+                    putStringSet("mmsSeen",if (error.isEmpty()) recent else seen + recent)
+                    putInt("pendingImages",if (retry) maxOf(waiting,prefs.getInt("pendingImages",0)) else waiting)
                 }
             }
         } catch (e: Exception) { failed(e,"系统彩信收件箱暂不可读") }

@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
@@ -20,6 +21,7 @@ import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 
@@ -44,6 +46,52 @@ class Agent(val context: Context) {
     private val keys by lazy { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }
     private val alias = "message-hub-v1"
 
+    // One callback for the live process, including the notification listener.
+    // A cold start on a connected network is not evidence of recovery.
+    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    val reconnect = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val callback = object : ConnectivityManager.NetworkCallback() {
+        private var current: Network? = null
+        private var link = initialLink(connectivity?.activeNetwork != null)
+
+        override fun onLost(network: Network) {
+            if (network == current) {
+                current = null
+                link = Link.DOWN
+                if (enabled && paired && reconnect.subscriptionCount.value == 0) enqueueRecovery()
+            }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            current = network
+            val before = link
+            link = when {
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) -> Link.DOWN
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Link.WIFI
+                else -> Link.MOBILE
+            }
+            if (!enabled || !shouldWake(before,link,policy.optBoolean("wifi"))) return
+            if (paired && before == Link.DOWN) prefs.edit { putLong("networkBack",System.currentTimeMillis()) }
+            if (reconnect.subscriptionCount.value > 0) reconnect.tryEmit(Unit)
+            else if (paired) enqueueRecovery()
+        }
+    }
+
+    init {
+        runCatching { connectivity?.registerDefaultNetworkCallback(callback) }
+    }
+
+    internal fun enqueueRecovery(delay: Long = 0, unmetered: Boolean = false) {
+        if (!enabled) return
+        val network = if (unmetered) NetworkType.UNMETERED else NetworkType.CONNECTED
+        val name = if (unmetered) "agent-wifi" else "agent-retry"
+        val job = OneTimeWorkRequestBuilder<AgentWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(network).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS)
+            .setInitialDelay(delay,TimeUnit.SECONDS).build()
+        WorkManager.getInstance(context).enqueueUniqueWork(name,ExistingWorkPolicy.KEEP,job)
+    }
+
     private fun publicKey(): String {
         if (!keys.containsAlias(alias)) {
             val generator = KeyPairGenerator.getInstance("EC", "AndroidKeyStore")
@@ -56,6 +104,11 @@ class Agent(val context: Context) {
     }
 
     fun post(action: String, data: String = "{}", proof: FileProof? = null, stream: (() -> InputStream)? = null): JSONObject {
+        // Recheck between batches and parts if the active transport changes mid-scan.
+        if (action == "sms" || action == "observations" || action == "report" || action.startsWith("file/")) {
+            if (!enabled || !paired) throw IOException("paused")
+            if (policy.optBoolean("wifi") && !wifi()) throw IOException("wifi")
+        }
         val path = "/api/agent/$action"
         val uid = db.installationId
         val now = System.currentTimeMillis()
@@ -121,6 +174,7 @@ class Agent(val context: Context) {
         } else {
             work.cancelUniqueWork("agent")
             work.cancelUniqueWork("agent-retry")
+            work.cancelUniqueWork("agent-wifi")
             work.cancelUniqueWork("image-recheck-45")
             work.cancelUniqueWork("image-recheck-180")
         }
@@ -163,6 +217,10 @@ class Agent(val context: Context) {
             .put("listener",db.listening.value && access).put("recording",db.recording).put("sims",simCount)
             .put("previews",db.previewBytes()).put("cleared",prefs.getLong("cleared",0))
             .put("synced",prefs.getLong("synced",0)).put("error",prefs.getString("error",""))
+        if (config.optBoolean("healthV1")) {
+            beat.put("networkBack",prefs.getLong("networkBack",0))
+                .put("wifiWait",policy.optBoolean("wifi") && !wifi())
+        }
         if (rich.start>0) {
             noticeCache.prune()
             beat.put("images",images.snapshot())
@@ -174,14 +232,16 @@ class Agent(val context: Context) {
             // A rolled-back server rejects unknown fields before processing the sequence.
             if (e.code != 422) throw e
             // Keep the 0.3.7 update channel when only the new counter schema is rejected.
-            val stripped = beat.optJSONObject("images")?.remove("structure") != null
-            val previous = if (stripped) try {
+            val health = beat.remove("wifiWait") != null
+            beat.remove("networkBack")
+            fun compatibleBeat(): JSONObject? = try {
                 post("beat",beat.toString())
             } catch (old: SyncHttpError) {
                 if (old.code!=422) throw old
                 null
-            } else null
-            previous ?: run {
+            }
+            (if (health) compatibleBeat() else null) ?: (if (beat.optJSONObject("images")?.remove("structure") != null)
+                compatibleBeat() else null) ?: run {
                 beat.remove("build")
                 beat.remove("upgrade")
                 post("beat",beat.toString())
@@ -216,28 +276,29 @@ class Agent(val context: Context) {
             // Fetch policy before sending any payload. Report the actual cursors after both scans.
             var seen = heartbeat(foreground,sims.size)
             if (!enabled) return false
+            // UNMETERED is a wake hint only. Each uploader still verifies the Wi-Fi transport.
+            if (policy.optBoolean("wifi") && !wifi() && connectivity?.isActiveNetworkMetered == true)
+                enqueueRecovery(unmetered = true)
             flushRadio()
             val smsRetry = sms.upload(sims)
             val richRetry = rich.upload(sims)
             retry = smsRetry || richRetry
             if (!enabled) return false
-            queue.retry()
-            if (enabled && sms.active) seen = heartbeat(foreground,sims.size)
-            if (enabled) state.value = syncErrors().ifBlank { "心跳成功 · ${testTime(seen)}" }
+            retry = queue.retry() || retry
+            if (enabled && (sms.active || retry)) seen = heartbeat(foreground,sims.size)
+            if (enabled) state.value = when {
+                policy.optBoolean("wifi") && !wifi() -> "心跳成功 · 等待 Wi-Fi 同步"
+                else -> syncErrors().ifBlank { "心跳成功 · ${testTime(seen)}" }
+            }
         } catch (e: Exception) {
             retry = retry || e.transientSyncFailure()
             state.value = when {
                 prefs.getBoolean("revoked",false) -> "凭据已停用或有冲突，请联系管理员"
-                e is SyncHttpError -> "接入失败 · ${e.message}"
-                else -> "同步失败 · 检查网络和系统时间"
+                e is SyncHttpError -> "接入失败 · ${e.syncReason("请求失败")}"
+                else -> e.syncReason("同步失败 · 检查网络和系统时间")
             }
         }
-        if (retry && foreground && enabled) {
-            val job = OneTimeWorkRequestBuilder<AgentWorker>()
-                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-                .setInitialDelay(30,TimeUnit.SECONDS).build()
-            WorkManager.getInstance(context).enqueueUniqueWork("agent-retry",ExistingWorkPolicy.KEEP,job)
-        }
+        if (retry && foreground) enqueueRecovery(30)
         return enabled && retry
     }
 

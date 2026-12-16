@@ -1,8 +1,6 @@
 package com.gavinsilas.messagehub.agent
 
 import android.graphics.Bitmap
-import android.net.ConnectivityManager
-import android.net.Network
 import android.telephony.SubscriptionManager
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
@@ -29,12 +27,8 @@ fun Monitor(agent: Agent, online: Boolean, radioPermission: Boolean, refresh: In
     if (!online || !agent.enabled) return
     val scope = rememberCoroutineScope()
     var signal by remember { mutableIntStateOf(0) }
+    LaunchedEffect(agent) { agent.reconnect.collect { signal++ } }
     DisposableEffect(radioPermission) {
-        val network = agent.context.getSystemService(ConnectivityManager::class.java)
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { scope.launch { signal++ } }
-        }
-        network?.registerDefaultNetworkCallback(callback)
         val subs = agent.context.getSystemService(SubscriptionManager::class.java)
         @Suppress("DEPRECATION")
         val listener = object : SubscriptionManager.OnSubscriptionsChangedListener() {
@@ -50,7 +44,6 @@ fun Monitor(agent: Agent, online: Boolean, radioPermission: Boolean, refresh: In
         @Suppress("DEPRECATION","MissingPermission")
         if (radioPermission) subs?.addOnSubscriptionsChangedListener(listener)
         onDispose {
-            network?.unregisterNetworkCallback(callback)
             if (radioPermission) subs?.removeOnSubscriptionsChangedListener(listener)
         }
     }

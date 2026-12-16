@@ -38,6 +38,16 @@ internal fun smsMode(enabled: Boolean, paired: Boolean, confirmed: Boolean, canR
     else -> "on"
 }
 
+// Checkpoint only acknowledged batches when a later batch fails. Keep the
+// scan cursor unchanged so a late provider row is still eligible on retry.
+internal fun acknowledgedKeys(batch: JSONArray, response: JSONObject): Set<String> {
+    if (!smsReceiptMatches(batch,response)) throw IOException("receipt")
+    return (0 until batch.length()).mapTo(mutableSetOf()) {
+        val row = batch.getJSONObject(it)
+        "${row.getLong("row")}/${row.getLong("time")}"
+    }
+}
+
 class SmsSync(private val agent: Agent) {
     private val prefs = agent.prefs
     val status = MutableStateFlow("")
@@ -58,11 +68,12 @@ class SmsSync(private val agent: Agent) {
 
     fun wake() {
         if (!active) return
+        prefs.edit { putLong("inboxWake",System.nanoTime()) }
         val job = OneTimeWorkRequestBuilder<SmsWake>()
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setInitialDelay(3,TimeUnit.SECONDS).build()
-        WorkManager.getInstance(agent.context).enqueueUniqueWork("new-sms", ExistingWorkPolicy.REPLACE, job)
+        WorkManager.getInstance(agent.context).enqueueUniqueWork("new-sms", ExistingWorkPolicy.KEEP, job)
     }
 
     // Use the inbox as the retry source. A receipt advances the cursor only after the whole scan succeeds.
@@ -79,13 +90,14 @@ class SmsSync(private val agent: Agent) {
         val previous = prefs.getStringSet("smsSeen",emptySet()).orEmpty()
         val recent = mutableSetOf<String>()
         fun current() = active && activated == prefs.getLong("smsStart",0)
+        val acknowledged = mutableSetOf<String>()
         var batch = JSONArray()
         var bytes = 0
         fun send() {
             if (batch.length() == 0) return
             if (!current()) throw IOException("paused")
             val response = agent.post("sms",JSONObject().put("items",batch).toString())
-            if (!smsReceiptMatches(batch,response)) throw IOException("receipt")
+            acknowledged.addAll(acknowledgedKeys(batch,response))
             batch = JSONArray()
             bytes = 0
         }
@@ -110,8 +122,11 @@ class SmsSync(private val agent: Agent) {
         } catch (e: Exception) {
             synchronized(this) {
                 if (!current()) return false
-                status.value = "短信同步失败 · 等待重试"
-                prefs.edit { putString("smsError",status.value) }
+                status.value = "短信同步失败 · " + e.syncReason("请检查系统收件箱")
+                prefs.edit {
+                    putString("smsError",status.value)
+                    if (acknowledged.isNotEmpty()) putStringSet("smsSeen",previous + acknowledged)
+                }
             }
             return e.transientSyncFailure()
         }
@@ -122,6 +137,9 @@ class SmsWake(context: Context, params: WorkerParameters) : Worker(context,param
     override fun doWork(): Result {
         val agent = Agent.get(applicationContext)
         if (!agent.sms.active) return Result.success()
-        return if (retrySync(agent.sync(false),runAttemptCount)) Result.retry() else Result.success()
+        val generation = agent.prefs.getLong("inboxWake",0)
+        if (retrySync(agent.sync(false),runAttemptCount)) return Result.retry()
+        if (agent.sms.active && generation != agent.prefs.getLong("inboxWake",0)) agent.enqueueRecovery(3)
+        return Result.success()
     }
 }

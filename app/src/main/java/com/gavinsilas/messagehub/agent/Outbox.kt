@@ -94,10 +94,13 @@ class Outbox(private val agent: Agent) {
             task.deleteRecursively()
             throw IOException(e.message ?: "empty",e)
         }
-        return attempt(task)
+        return attempt(task).also { if (transient) agent.enqueueRecovery(30) }
     }
 
+    private var transient = false
+
     private fun attempt(dir: File): Long {
+        transient = false
         val result = send(dir)
         if (result == 0L && dir.exists()) {
             try {
@@ -154,20 +157,17 @@ class Outbox(private val agent: Agent) {
             dir.deleteRecursively()
             id
         } catch (e: Exception) {
-            val reason = when (e.message) {
-                "HTTP 409", "receipt" -> "附件回执冲突"
-                "HTTP 507" -> "服务器空间不足"
-                "HTTP 413" -> "上传超限"
-                else -> "待传 · 请检查连接与设备状态"
-            }
+            transient = e.transientSyncFailure()
+            val reason = e.syncReason("待传 · 请检查连接与设备状态")
             prefs.edit { putString("error",reason) }
             0L
         }
     }
 
-    @Synchronized fun retry() {
+    @Synchronized fun retry(): Boolean {
         root.listFiles().orEmpty().filter { !File(it,"job").exists() &&
             System.currentTimeMillis()-it.lastModified() > 86400000L }.forEach { it.deleteRecursively() }
-        for (dir in jobs().sortedBy { it.name }) if (attempt(dir) == 0L) break
+        for (dir in jobs().sortedBy { it.name }) if (attempt(dir) == 0L) return transient
+        return false
     }
 }

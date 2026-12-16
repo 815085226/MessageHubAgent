@@ -39,6 +39,20 @@ class SmsSyncTest {
         assertEquals(180000L,syncStart(100,300000))
     }
 
+    @Test fun offlineBatchesResumeAfterPartialFailure() {
+        val inbox = (1..30).map { id ->
+            smsEntry(msg.copy(time=200L+id,fields=mapOf("id" to id.toString())),listOf(sim),100,300)!!
+        }
+        val first = JSONArray(inbox.take(25))
+        val ack = JSONObject().put("ok",true).put("accepted",JSONArray((1..25).toList()))
+        val persisted = acknowledgedKeys(first,ack)
+        assertThrows(java.io.IOException::class.java) {
+            acknowledgedKeys(JSONArray(inbox.drop(25)),ack)
+        }
+        val remaining = inbox.filter { "${it.getLong("row")}/${it.getLong("time")}" !in persisted }
+        assertEquals((26..30).toList(),remaining.map { it.getInt("row") })
+    }
+
     @Test fun receiptsCoverEveryRow() {
         val entries = JSONArray().put(JSONObject().put("row",25)).put(JSONObject().put("row",26))
         val ack = JSONObject().put("ok",true)
