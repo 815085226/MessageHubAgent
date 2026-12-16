@@ -140,6 +140,7 @@ class Agent(val context: Context) {
             val code = http.responseCode
             if (code == 403) {
                 prefs.edit { putBoolean("revoked", true); putBoolean("enabled", false) }
+                sms.boundary(); rich.boundary()
                 watchInbox()
             }
             if (code != 200) throw SyncHttpError(code)
@@ -226,20 +227,23 @@ class Agent(val context: Context) {
             beat.put("images",images.snapshot())
             beat.put("bytes",beat.getLong("bytes")+noticeCache.bytes())
         }
+        beat.put("capture",rich.capture().put("google",context.googleHealth()))
         val next = try {
             post("beat",beat.toString())
         } catch (e: SyncHttpError) {
             // A rolled-back server rejects unknown fields before processing the sequence.
             if (e.code != 422) throw e
             // Keep the 0.3.7 update channel when only the new counter schema is rejected.
-            val storage = beat.optJSONObject("images")?.remove("storage") != null
             fun compatibleBeat(): JSONObject? = try {
                 post("beat",beat.toString())
             } catch (old: SyncHttpError) {
                 if (old.code!=422) throw old
                 null
             }
-            (if (storage) compatibleBeat() else null) ?: run {
+            beat.remove("capture")
+            compatibleBeat() ?: run {
+                if (beat.optJSONObject("images")?.remove("storage") != null) compatibleBeat() else null
+            } ?: run {
                 beat.remove("networkBack")
                 if (beat.remove("wifiWait")!=null) compatibleBeat() else null
             } ?: (if (beat.optJSONObject("images")?.remove("structure") != null)

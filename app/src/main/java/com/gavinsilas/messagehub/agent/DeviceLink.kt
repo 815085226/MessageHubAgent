@@ -107,6 +107,8 @@ fun DeviceLink(agent: Agent, authorize: () -> Unit, change: () -> Unit) {
     if (needsScope || agent.images.consent==0L || details) {
         Text("仅限已授权的测试手机。认领后，新增 SMS、核验短信到达信息、Google 信息的消息通知、系统 MMS 正文和可读图片将自动上传至 $REPORT_HOST，包括发件人、接收时间和卡槽信息。可能包含普通彩信和敏感短信。不采集 WhatsApp 通知。",
             style = MaterialTheme.typography.bodySmall)
+        Text("联网时上报 Google 信息的版本、公开权限和省电状态，以及无内容的过滤计数和采集起点变化。监听重连仅补查授权范围内近 15 分钟仍可见的 Google 信息通知。",
+            style = MaterialTheme.typography.bodySmall)
         Text("可随时暂停同步，恢复后只采集新消息。收件箱变化时自动检查，后台 RCS 分类包含普通彩信。号码不明确时保留为未知。",
             style = MaterialTheme.typography.bodySmall)
         Text("通知图片补充同步会将授权后新增 Google 信息的可读通知附件或大图预览上传至 $REPORT_HOST。失败时在本机私有目录临时保存，确认后删除，超期按后台策略清理。不会上传通知 URI。",
@@ -144,9 +146,24 @@ fun DeviceLink(agent: Agent, authorize: () -> Unit, change: () -> Unit) {
         Text(agent.prefs.getString("error","").orEmpty())
     }
     if (agent.enabled && agent.paired) Text("暂停后恢复只采集新消息，未传消息可能丢失。",style = MaterialTheme.typography.bodySmall)
+    var confirmPause by remember { mutableStateOf(false) }
+    if (confirmPause) AlertDialog(
+        onDismissRequest = { confirmPause = false },
+        title = { Text("暂停同步？") },
+        text = { Text("暂停会清空未传的通知和临时图片。恢复后从新起点采集，暂停期间的消息不会补传。") },
+        confirmButton = { TextButton(onClick = {
+            confirmPause = false
+            agent.enable(false)
+            change()
+        }) { Text("确认暂停") } },
+        dismissButton = { TextButton(onClick = { confirmPause = false }) { Text("取消") } }
+    )
     var syncing by remember { mutableStateOf(false) }
     Row {
-        if (!needsScope || agent.enabled) Button(onClick = { agent.enable(!agent.enabled); change() }) {
+        if (!needsScope || agent.enabled) Button(onClick = {
+            if (agent.enabled && agent.paired) confirmPause = true
+            else { agent.enable(!agent.enabled); change() }
+        }) {
             Text(if (agent.enabled) "暂停同步" else if (agent.paired) "恢复同步" else "继续登记")
         }
         if (agent.enabled) TextButton(enabled = !syncing, onClick = {

@@ -18,6 +18,15 @@ internal enum class NoticeSignal {
 internal class NoticeTrace {
     private val counts = mutableMapOf<NoticeSignal, Int>()
     fun mark(signal: NoticeSignal) { counts[signal] = (counts[signal] ?: 0) + 1 }
+    private val detail = JSONObject()
+    var channel: Int? = null
+    var interruption: Boolean? = null
+    fun note(key: String) { detail.put(key, detail.optInt(key) + 1) }
+    fun event(at: Long, added: Int, recheck: Boolean) = JSONObject()
+        .put("at", at).put("added", added).put("recheck", recheck).put("detail", detail)
+        .put("signals", JSONObject(counts.mapKeys { it.key.name }))
+        .put("channel", channel).put("interruption", interruption)
+
     fun record(target: JSONObject, at: Long) {
         val total = target.getJSONObject("totals")
         val last = JSONObject()

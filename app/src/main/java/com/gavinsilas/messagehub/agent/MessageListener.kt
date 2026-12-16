@@ -15,6 +15,21 @@ class MessageListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         db.listening.value = true
+        val rich = agent.rich
+        val epoch = rich.start
+        if (epoch <= 0) return
+        db.dispatch {
+            if (epoch != rich.start || !db.listening.value) return@dispatch
+            val at = System.currentTimeMillis()
+            val recent = runCatching {
+                requireNotNull(activeNotifications).filter {
+                    acceptsNotification(it.packageName) && recentPost(it.postTime, epoch, at) &&
+                        it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0
+                }.sortedByDescending { it.postTime }.take(8)
+            }.getOrNull()
+            rich.rechecked(epoch, at, recent?.size ?: -1)
+            recent?.forEach { process(it, epoch, at, true) }
+        }
     }
 
     override fun onListenerDisconnected() {
@@ -23,30 +38,46 @@ class MessageListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (!acceptsNotification(sbn.packageName)) return
-        val rich = agent.rich
-        val epoch = rich.start
+        val epoch = agent.rich.start
         if (epoch <= 0) return
         val at = System.currentTimeMillis()
-        db.dispatch {
-            if (epoch>0 && epoch==rich.start) {
-                val trace = NoticeTrace()
-                trace.mark(NoticeSignal.callback)
-                agent.images.add("callbacks")
-                runCatching {
-                    val entries = incoming(sbn,epoch,at,trace)
-                    val count = rich.enqueue(epoch,entries)
-                    if (count>0) agent.images.add("queued",count)
-                    if (count>0 && entries.any { it.has("media") || isImageHint(it.optString("body")) }) {
-                        agent.recheckImages()
-                    }
-                }.onFailure {
-                    trace.mark(NoticeSignal.exception)
-                    agent.images.add("errors")
-                    agent.sms.wake()
+        val trace = NoticeTrace()
+        // A sample of a posted message only. No channel id, name or conversation data.
+        if (sbn.notification.category == Notification.CATEGORY_MESSAGE &&
+            sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0) {
+            runCatching {
+                val ranking = Ranking()
+                if (currentRanking.getRanking(sbn.key, ranking)) {
+                    trace.channel = ranking.channel?.importance?.takeIf { it in 0..5 }
+                    trace.interruption = ranking.matchesInterruptionFilter()
                 }
-                if (epoch==rich.start) agent.images.record(trace,at)
             }
         }
+        db.dispatch { process(sbn, epoch, at, false, trace) }
+    }
+
+    private fun process(sbn: StatusBarNotification, epoch: Long, at: Long, recheck: Boolean,
+                        trace: NoticeTrace = NoticeTrace()) {
+        val rich = agent.rich
+        if (epoch != rich.start) return
+        if (!recheck) {
+            trace.mark(NoticeSignal.callback)
+            agent.images.add("callbacks")
+        }
+        var count = 0
+        runCatching {
+            val entries = incoming(sbn,epoch,at,trace,recheck)
+            if (entries.isNotEmpty()) count = rich.enqueue(epoch,entries)
+            if (count>0) agent.images.add("queued",count)
+            if (count>0 && entries.any { it.has("media") || isImageHint(it.optString("body")) }) {
+                agent.recheckImages()
+            }
+        }.onFailure {
+            trace.mark(NoticeSignal.exception)
+            agent.images.add("errors")
+            agent.sms.wake()
+        }
+        rich.record(epoch, at, trace, count, recheck)
     }
 
     private data class Entry(val time: Long, val sender: String?, val body: String,
@@ -56,14 +87,20 @@ class MessageListener : NotificationListenerService() {
     @Suppress("DEPRECATION")
     private fun styleEntries(n: Notification, trace: NoticeTrace): List<Entry> {
         trace.mark(NoticeSignal.style)
+        fun author(name: CharSequence?, uri: String?, self: String?, report: Boolean = true): String? {
+            val sender = entrySender(name?.toString(), uri, self)
+            if (report && sender != null && name.isNullOrBlank()) trace.note("tel")
+            return sender
+        }
         val compat = runCatching {
             val style=NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
             val self=runCatching { style?.user?.uri }.getOrNull()
             style?.messages.orEmpty().map {
-                Entry(it.timestamp,it.person?.name?.toString(),it.text?.toString().orEmpty(),it.dataUri,it.dataMimeType,it.extras,self)
+                Entry(it.timestamp,author(it.person?.name,it.person?.uri,self),it.text?.toString().orEmpty(),it.dataUri,it.dataMimeType,it.extras,self)
             }
         }.onFailure { trace.mark(NoticeSignal.badStyle) }.getOrDefault(emptyList())
-        if (compat.isNotEmpty()) return compat
+        if (compat.isNotEmpty() && compat.none { it.uri == null && (it.body.isBlank() || isImageHint(it.body)) })
+            return compat
         if (Build.VERSION.SDK_INT >= 30) {
             val native = runCatching {
                 val bundles = n.extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: emptyArray()
@@ -71,22 +108,34 @@ class MessageListener : NotificationListenerService() {
                     n.extras.getParcelable<android.app.Person>(Notification.EXTRA_MESSAGING_PERSON)?.uri
                 }.getOrNull()
                 Notification.MessagingStyle.Message.getMessagesFromBundleArray(bundles).map {
-                    Entry(it.timestamp,it.senderPerson?.name?.toString() ?: it.sender?.toString(),
+                    Entry(it.timestamp,author(it.senderPerson?.name ?: it.sender,it.senderPerson?.uri,self,compat.isEmpty()),
                         it.text?.toString().orEmpty(),it.dataUri,it.dataMimeType,it.extras,self)
                 }
             }.onFailure { trace.mark(NoticeSignal.badStyle) }.getOrDefault(emptyList())
+            if (compat.isNotEmpty()) {
+                if (native.size != compat.size) return compat
+                return compat.mapIndexed { index, entry ->
+                    val other = native[index]
+                    if (entry.uri == null && other.uri != null &&
+                        sameEntry(entry.time, entry.body, entry.sender, other.time, other.body, other.sender)) {
+                        trace.note("nativeMedia")
+                        entry.copy(uri = other.uri, type = other.type)
+                    } else entry
+                }
+            }
             if (native.isNotEmpty()) {
                 trace.mark(NoticeSignal.nativeStyle)
                 return native
             }
         }
+        if (compat.isNotEmpty()) return compat
         trace.mark(NoticeSignal.emptyStyle)
         return emptyList()
     }
 
     // Never use a conversation summary, ambiguous history or our own reply as a new message.
     @Suppress("DEPRECATION")
-    private fun incoming(sbn: StatusBarNotification, epoch: Long, now: Long, trace: NoticeTrace): List<org.json.JSONObject> {
+    private fun incoming(sbn: StatusBarNotification, epoch: Long, now: Long, trace: NoticeTrace, recheck: Boolean): List<org.json.JSONObject> {
         val n = sbn.notification
         val e = n.extras
         val stats = agent.images
@@ -124,7 +173,8 @@ class MessageListener : NotificationListenerService() {
         val messages = if (style) styleEntries(n,trace) else emptyList()
         val entries = messages.ifEmpty {
             val multi = n.number>1
-            val replies = e.containsKey(Notification.EXTRA_REMOTE_INPUT_HISTORY)
+            val replies = e.containsKey(Notification.EXTRA_REMOTE_INPUT_HISTORY) &&
+                e.getCharSequenceArray(Notification.EXTRA_REMOTE_INPUT_HISTORY)?.isNotEmpty() != false
             val group = Build.VERSION.SDK_INT>=28 && e.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION)
             val unparsed = style && !e.getParcelableArray(Notification.EXTRA_MESSAGES).isNullOrEmpty()
             if (multi) trace.mark(NoticeSignal.multiple)
@@ -147,7 +197,21 @@ class MessageListener : NotificationListenerService() {
         if (big && previewAt<0) trace.mark(NoticeSignal.noPreviewTarget)
         val sims by lazy { snapshot() }
         return entries.mapIndexedNotNull { index, part ->
-            val item = extract(sbn,part,epoch,now,big,index==previewAt,trace)
+            val time = entryTime(part.time, sbn.postTime, now)
+            if (time != part.time) trace.note("seconds")
+            if (time in 1 until epoch) {
+                trace.note(when {
+                    time < 10_000_000_000L -> "nonMillis"
+                    sbn.postTime - time > 86_400_000 -> "olderDay"
+                    else -> "olderRecent"
+                })
+            }
+            timeReason(time,epoch,now)?.let { trace.note(it) }
+            if (recheck && time < now - RECHECK_MS) {
+                trace.note("stale")
+                return@mapIndexedNotNull null
+            }
+            val item = extract(sbn,part.copy(time=time),epoch,now,big,index==previewAt,trace)
             if (item!=null) {
                 val probe=simProbe(part.extras,e,entries.size>1) { sims }
                 probe.put("selfSlot",selfSlot(part.self) { sims })

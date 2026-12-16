@@ -84,7 +84,12 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
     private val prefs = agent.prefs
     val confirmed get() = prefs.getBoolean("richScope",false)
     val mode get() = if (!confirmed) "confirm" else agent.sms.mode
-    val start get() = if (mode=="on") prefs.getLong("richStart",0) else 0L
+    val start: Long get() {
+        if (mode != "on") return 0L
+        val owner = prefs.getString("richOwner", "").orEmpty()
+        if (owner.isNotBlank() && owner != agent.config.optString("asset")) return 0L
+        return prefs.getLong("richStart", 0)
+    }
     val changes = MutableStateFlow(0)
     val status = MutableStateFlow(prefs.getString("autoError","").orEmpty())
 
@@ -94,21 +99,68 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 
     @Synchronized fun boundary() {
-        if (mode!="on") {
-            if (prefs.contains("richStart")) {
-                prefs.edit {
-                    remove("richStart"); remove("mmsThrough"); remove("mmsSeen"); remove("autoError")
-                    remove("lastRichSync"); remove("pendingImages")
-                }
-                writableDatabase.delete("pending",null,null)
-                agent.noticeCache.prune(clear=true)
-                agent.images.reset()
-                status.value=""
+        val owner = prefs.getString("richOwner", "").orEmpty()
+        val asset = agent.config.optString("asset")
+        val state = scopeState(agent.enabled, prefs.getBoolean("revoked", false),
+            confirmed && agent.sms.scopeConfirmed, agent.context.allowed(android.Manifest.permission.READ_SMS),
+            owner, asset)
+        val before = prefs.getLong("richStart", 0)
+        val previous = prefs.getString("richState", null)
+        val active = state == "active" || state == "changed"
+        val keep = keepEpoch(state, owner)
+        val now = System.currentTimeMillis()
+        val after = nextEpoch(state, owner, before, now)
+        val next = if (active) "active" else state
+        if (before == after && next == previous && (!active || asset == owner)) return
+        val reason = when {
+            state != "active" -> state
+            before > 0 && previous == null -> "upgrade"
+            before > 0 -> "restored"
+            !prefs.contains("richHistory") -> "initial"
+            else -> "resume"
+        }
+        val change = JSONObject().put("at", now).put("reason", reason)
+            .put("before", before).put("after", after)
+        prefs.edit {
+            putString("richState", next)
+            if (before > 0 || after > 0)
+                putString("richHistory", appendRecent(prefs.getString("richHistory", null), change, 8))
+            if (!keep) {
+                remove("richOwner"); remove("richStart"); remove("mmsThrough"); remove("mmsSeen")
+                remove("autoError"); remove("lastRichSync"); remove("pendingImages")
+                remove("noticeRecent"); remove("noticeRecheck")
             }
-        } else if (!prefs.contains("richStart")) {
-            prefs.edit { putLong("richStart",System.currentTimeMillis()) }
+            if (active) {
+                putString("richOwner", asset)
+                putLong("richStart", after)
+            }
+        }
+        if (!keep && before > 0) {
+            writableDatabase.delete("pending",null,null)
+            agent.noticeCache.prune(clear=true)
+            agent.images.reset()
+            status.value=""
         }
     }
+
+    @Synchronized internal fun record(epoch: Long, at: Long, trace: NoticeTrace, added: Int, recheck: Boolean) {
+        if (epoch <= 0 || epoch != start) return
+        if (!recheck) agent.images.record(trace, at)
+        val row = trace.event(at, added, recheck)
+        prefs.edit { putString("noticeRecent", appendRecent(prefs.getString("noticeRecent", null), row, 24)) }
+    }
+
+    @Synchronized internal fun rechecked(epoch: Long, at: Long, found: Int) {
+        if (epoch <= 0 || epoch != start) return
+        val scan = JSONObject().put("at", at).put("found", found)
+        prefs.edit { putString("noticeRecheck", scan.toString()) }
+    }
+
+    @Synchronized internal fun capture(): JSONObject = JSONObject()
+        .put("start", start)
+        .put("history", JSONArray(prefs.getString("richHistory", "[]")))
+        .put("recent", JSONArray(prefs.getString("noticeRecent", "[]")))
+        .put("recheck", prefs.getString("noticeRecheck", null)?.let { JSONObject(it) })
 
     @Synchronized fun enqueue(epoch: Long, entries: List<JSONObject>): Int {
         if (epoch<=0 || epoch!=start) return 0
