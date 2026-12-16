@@ -64,7 +64,16 @@ class ImageStats(private val agent: Agent) {
         }
     }
     fun scan(rows: Int, parts: Int) { update { put("rows",rows); put("parts",parts) } }
-    fun snapshot() = update {}.put("enabled",consent > 0)
+    internal fun record(trace: NoticeTrace, at: Long) {
+        update {
+            val structure = optJSONObject("structure") ?: emptyStructure(at)
+            trace.record(structure,at)
+            put("structure",structure)
+        }
+    }
+    fun snapshot() = update {
+        if (!has("structure")) put("structure",emptyStructure(System.currentTimeMillis()))
+    }.put("enabled",consent > 0)
     @Synchronized fun reset() { prefs.edit { remove("imageStats") } }
 }
 

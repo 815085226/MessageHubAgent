@@ -173,9 +173,19 @@ class Agent(val context: Context) {
         } catch (e: SyncHttpError) {
             // A rolled-back server rejects unknown fields before processing the sequence.
             if (e.code != 422) throw e
-            beat.remove("build")
-            beat.remove("upgrade")
-            post("beat",beat.toString())
+            // Keep the 0.3.7 update channel when only the new counter schema is rejected.
+            val stripped = beat.optJSONObject("images")?.remove("structure") != null
+            val previous = if (stripped) try {
+                post("beat",beat.toString())
+            } catch (old: SyncHttpError) {
+                if (old.code!=422) throw old
+                null
+            } else null
+            previous ?: run {
+                beat.remove("build")
+                beat.remove("upgrade")
+                post("beat",beat.toString())
+            }
         }
         val rule = next.getJSONObject("policy")
         require(rule.getInt("days") in 1..30 && rule.getInt("previewMiB") in 1..200 &&
