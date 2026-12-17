@@ -138,6 +138,20 @@ fun DeviceLink(agent: Agent, authorize: () -> Unit, change: () -> Unit) {
         if (hint.isNotBlank()) Text(hint,color = MaterialTheme.colorScheme.error)
         if (details) Text("换卡后在后台重新核验。原机重装前请先确认无待传任务。",style = MaterialTheme.typography.bodySmall)
     }
+    if (agent.enabled && agent.paired) {
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("允许管理员请求同步和自检", Modifier.weight(1f))
+            Switch(checked = agent.management.allowed, onCheckedChange = {
+                agent.management.allow(it)
+                change()
+            })
+        }
+        Text("仅在已授权范围内同步、刷新自检和 SIM、检查连接或检查更新。保持连接会使用少量流量，关闭后仍按原计划自动同步。",
+            style = MaterialTheme.typography.bodySmall)
+        agent.prefs.getString("lastRefresh", null)?.let {
+            Text("上次管理请求 · $it", style = MaterialTheme.typography.bodySmall)
+        }
+    }
     val oldest = stats.optLong("oldest")
     if (oldest > 0) {
         val hours = (System.currentTimeMillis()-oldest)/3600000

@@ -36,6 +36,7 @@ class Agent(val context: Context) {
     val policy get() = config.optJSONObject("policy") ?: JSONObject()
     val paired get() = config.has("asset") && !prefs.getBoolean("revoked", false)
     val enabled get() = prefs.getBoolean("enabled", false)
+    internal val management by lazy { Management(this) }
     val sms by lazy { SmsSync(this) }
     val images by lazy { ImageStats(this) }
     val noticeCache by lazy { NoticeCache(this) }
@@ -126,7 +127,7 @@ class Agent(val context: Context) {
         try {
             http.instanceFollowRedirects = false
             http.connectTimeout = 10000
-            http.readTimeout = 30000
+            http.readTimeout = if (action == "refresh-wait") 65000 else 30000
             http.requestMethod = "POST"
             http.doOutput = true
             http.setRequestProperty("X-Install", uid)
@@ -201,7 +202,8 @@ class Agent(val context: Context) {
 
     private fun syncErrors() = syncError(prefs.getString("smsError",""),prefs.getString("autoError",""))
 
-    private fun heartbeat(foreground: Boolean, simCount: Int): Long {
+    private fun heartbeat(foreground: Boolean, simCount: Int, receive: Boolean,
+                          receipt: ((JSONObject) -> JSONObject)? = null): JSONObject {
         val seq = prefs.getLong("seq", 0) + 1
         if (!prefs.edit().putLong("seq", seq).commit()) throw IOException("无法保存上报序号")
         val access = if (Build.VERSION.SDK_INT >= 27) {
@@ -228,6 +230,12 @@ class Agent(val context: Context) {
             beat.put("bytes",beat.getLong("bytes")+noticeCache.bytes())
         }
         beat.put("capture",rich.capture().put("google",context.googleHealth()))
+        beat.put("refreshMode", when {
+            !management.active -> "off"
+            receive -> "ready"
+            else -> "report"
+        })
+        if (receipt != null && management.active) beat.put("receipt", receipt(beat))
         val next = try {
             post("beat",beat.toString())
         } catch (e: SyncHttpError) {
@@ -240,8 +248,12 @@ class Agent(val context: Context) {
                 if (old.code!=422) throw old
                 null
             }
-            beat.remove("capture")
+            beat.remove("refreshMode")
+            beat.remove("receipt")
             compatibleBeat() ?: run {
+                beat.remove("capture")
+                compatibleBeat()
+            } ?: run {
                 if (beat.optJSONObject("images")?.remove("storage") != null) compatibleBeat() else null
             } ?: run {
                 beat.remove("networkBack")
@@ -263,12 +275,13 @@ class Agent(val context: Context) {
         val pressure = capacityHint(used,rule.getInt("totalMiB")*MIB)
         db.tidy(next.optLong("clearAt") > prefs.getLong("clearRequest",0) || (pressure.isNotEmpty() && previews > 0))
         prefs.edit { putLong("clearRequest",next.optLong("clearAt")) }
-        return next.getLong("seen")
+        management.start()
+        return next
     }
 
     // Return whether WorkManager should retry this round after a transient failure.
-    @Synchronized fun sync(foreground: Boolean): Boolean {
-        if (!enabled) return false
+    @Synchronized fun sync(foreground: Boolean, prompted: Boolean = false): Boolean {
+        if (!enabled || (prompted && !management.active)) return false
         var retry = false
         try {
             if (!paired && !register()) {
@@ -280,18 +293,36 @@ class Agent(val context: Context) {
             val sims = radio.orEmpty()
             if (sms.active && radio != null) journal.remember(radio,System.currentTimeMillis())
             // Fetch policy before sending any payload. Report the actual cursors after both scans.
-            var seen = heartbeat(foreground,sims.size)
-            if (!enabled) return false
-            // UNMETERED is a wake hint only. Each uploader still verifies the Wi-Fi transport.
-            if (policy.optBoolean("wifi") && !wifi() && connectivity?.isActiveNetworkMetered == true)
-                enqueueRecovery(unmetered = true)
-            flushRadio()
-            val smsRetry = sms.upload(sims)
-            val richRetry = rich.upload(sims)
-            retry = smsRetry || richRetry
-            if (!enabled) return false
-            retry = queue.retry() || retry
-            if (enabled && (sms.active || retry)) seen = heartbeat(foreground,sims.size)
+            val first = heartbeat(foreground,sims.size,receive=true)
+            var seen = first.getLong("seen")
+            val request = requestedRefresh(first, management.active)
+            if (!enabled || (prompted && request == null)) return false
+            val scan = shouldScan(prompted, request?.kind)
+            val connected = request?.kind == RefreshKind.check && checkServer() == Probe.OK
+            if (!enabled || (prompted && !management.active)) return false
+            if (scan || request?.kind == RefreshKind.inspect) flushRadio()
+            if (scan) {
+                if (policy.optBoolean("wifi") && !wifi() && connectivity?.isActiveNetworkMetered == true)
+                    enqueueRecovery(unmetered = true)
+                val smsRetry = sms.upload(sims)
+                val richRetry = rich.upload(sims)
+                retry = smsRetry || richRetry
+                if (!enabled) return false
+                retry = queue.retry() || retry
+            }
+            if (enabled && (request != null || sms.active || retry)) {
+                val receipt = request?.let { task ->
+                    { beat: JSONObject ->
+                        val result = refreshOutcome(task.kind,beat,retry,radio != null && sms.active,
+                            connected,first.has("update"))
+                        task.receipt(result)
+                    }
+                }
+                seen = heartbeat(foreground,sims.size,receive=false,receipt=receipt).getLong("seen")
+                if (request != null && management.active) prefs.edit {
+                    putString("lastRefresh", request.kind.title + " · " + syncTime(seen))
+                }
+            }
             if (enabled) state.value = when {
                 policy.optBoolean("wifi") && !wifi() -> "心跳成功 · 等待 Wi-Fi 同步"
                 else -> syncErrors().ifBlank { "心跳成功 · ${syncTime(seen)}" }
@@ -304,7 +335,7 @@ class Agent(val context: Context) {
                 else -> e.syncReason("同步失败 · 检查网络和系统时间")
             }
         }
-        if (retry && foreground) enqueueRecovery(30)
+        if (retry && (foreground || prompted)) enqueueRecovery(30)
         return enabled && retry
     }
 
