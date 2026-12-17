@@ -6,6 +6,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
+import android.telephony.SubscriptionManager
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -14,7 +15,7 @@ internal const val RECHECK_MS = 15 * 60_000L
 
 // Only public OS state for the named app. Missing, unsupported and denied are distinct.
 @Suppress("DEPRECATION")
-internal fun Context.googleHealth(): JSONObject {
+internal fun Context.googleHealth(sims: List<Sim>): JSONObject {
     val out = JSONObject()
     val power = getSystemService(PowerManager::class.java)
     fun unrestricted(pkg: String) = runCatching { power?.isIgnoringBatteryOptimizations(pkg) }.getOrNull()
@@ -22,14 +23,33 @@ internal fun Context.googleHealth(): JSONObject {
     val info = runCatching { packageManager.getPackageInfo(GOOGLE, PackageManager.GET_PERMISSIONS) }
         .getOrNull() ?: return out
     out.put("version", info.versionName?.take(128)).put("exempt", unrestricted(GOOGLE))
+    val environment = JSONObject()
+        .put("buildCode", if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong())
+        .put("updatedAt",info.lastUpdateTime)
+    // These are diagnostic defaults only. They never feed noticeRoute or message attribution.
+    fun defaultSlot(key: String, id: () -> Int) {
+        val sub = runCatching(id).getOrNull() ?: return
+        if (sub !in 0 until Int.MAX_VALUE) return
+        val slot = sims.singleOrNull { it.id == sub }?.slot ?: return
+        if (slot in 0..31 && sims.count { it.slot == slot } == 1) environment.put(key,slot)
+    }
+    defaultSlot("smsSlot") { SubscriptionManager.getDefaultSmsSubscriptionId() }
+    defaultSlot("dataSlot") { SubscriptionManager.getDefaultDataSubscriptionId() }
+    defaultSlot("voiceSlot") { SubscriptionManager.getDefaultVoiceSubscriptionId() }
+    out.put("environment",environment)
     info.applicationInfo?.let {
+        environment.put("installKind",when {
+            it.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0 -> "updated"
+            it.flags and ApplicationInfo.FLAG_SYSTEM != 0 -> "system"
+            else -> "user"
+        })
         out.put("enabled", it.enabled)
             .put("stopped", it.flags and ApplicationInfo.FLAG_STOPPED != 0)
             .put("suspended", it.flags and ApplicationInfo.FLAG_SUSPENDED != 0)
     }
-    fun grant(field: String, name: String) {
+    fun grant(field: String, name: String, target: JSONObject = out) {
         if (info.requestedPermissions?.contains(name) == true) {
-            out.put(field, runCatching {
+            target.put(field, runCatching {
                 packageManager.checkPermission(name, GOOGLE) == PackageManager.PERMISSION_GRANTED
             }.getOrNull())
         }
@@ -39,6 +59,8 @@ internal fun Context.googleHealth(): JSONObject {
     grant("receive", permission.RECEIVE_SMS)
     grant("mms", permission.RECEIVE_MMS)
     grant("phone", permission.READ_PHONE_STATE)
+    grant("readNumbers",permission.READ_PHONE_NUMBERS,environment)
+    if (Build.VERSION.SDK_INT >= 33) grant("readImages",permission.READ_MEDIA_IMAGES,environment)
     return out
 }
 
@@ -82,6 +104,12 @@ internal fun appendRecent(previous: String?, item: JSONObject, limit: Int): Stri
     val rows = JSONArray(previous ?: "[]")
     while (rows.length() >= limit) rows.remove(0)
     return rows.put(item).toString()
+}
+
+internal fun stripStorageDetails(beat: JSONObject): Boolean {
+    val environment = beat.optJSONObject("capture")?.optJSONObject("google")?.remove("environment")
+    val profile = beat.optJSONObject("images")?.optJSONObject("storage")?.optJSONObject("scan")?.remove("profile")
+    return environment != null || profile != null
 }
 
 // New counters live only in capture.recent.detail, never in cumulative structure.

@@ -88,8 +88,10 @@ fun Context.readMms(since: Long): List<Sample> = buildList {
             val text = mutableListOf<String>()
             rows.getString(2)?.takeIf { it.isNotBlank() }?.let(text::add)
             val images = mutableListOf<ImagePart>()
-            contentResolver.query(Uri.withAppendedPath(base, "part"),
-                arrayOf("_id", "ct", "text", "seq"), null, null, "seq ASC, _id ASC")?.use { parts ->
+            var otherMedia = false
+            val children = contentResolver.query(Uri.withAppendedPath(base, "part"),
+                arrayOf("_id", "ct", "text", "seq"), null, null, "seq ASC, _id ASC")
+            children?.use { parts ->
                 while (parts.moveToNext()) {
                     val type = parts.getString(1).orEmpty()
                     when (type) {
@@ -98,13 +100,15 @@ fun Context.readMms(since: Long): List<Sample> = buildList {
                         else -> {
                             if (type.startsWith("image/", ignoreCase = true)) {
                                 images.add(ImagePart(parts.getLong(0), type, parts.getInt(3)))
-                            }
+                            } else otherMedia = true
                         }
                     }
                 }
             }
             val fields = buildMap {
                 put("id", id.toString())
+                if (children == null) put("partsUnavailable", "1")
+                if (otherMedia) put("otherMedia", "1")
                 putAll(recipientEvidence(recipients, copies))
             }
             add(Sample("MMS 收件箱", rows.getLong(1) * 1000, sender.orEmpty(), text.joinToString("\n"),

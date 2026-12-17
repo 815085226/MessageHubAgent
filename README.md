@@ -1,12 +1,19 @@
-# Message Hub Agent 0.4.6
+# Message Hub Agent 0.4.7
 
-版本码 22，沿用原调试签名。
+版本码 23，沿用原调试签名。
 
-[下载真机测试包 MessageHub-Agent-v0.4.6.apk](https://github.com/815085226/MessageHubAgent/releases/download/v0.4.6/MessageHub-Agent-v0.4.6.apk)
+[下载真机测试包 MessageHub-Agent-v0.4.7.apk](https://github.com/815085226/MessageHubAgent/releases/download/v0.4.7/MessageHub-Agent-v0.4.7.apk)
 
-SHA-256 `8aaaed02c735f6058abda143e9af7b1ac652e24832c6b75272cac2a2b7413022`
+SHA-256 `7b59fd2c4db01a30f375275feaf3c42278aaea5179df73aa9b8b90af09558068`
 
 Android 8.0 及以上。供已授权的测试手机使用。APK 内置服务域名，不包含共享令牌、管理员凭据和私钥。
+
+## v0.4.7 系统 MMS 存储与双卡通知诊断
+
+- 按读取时的卡槽和订阅统计系统 MMS 图片行、纯文本、其他内容与部件查询异常。仅对最近 100 条授权范围内的收件行交叉核对图片部件索引，查询失败显示不可用。
+- 后台按 ACE 对比 Google 信息版本码、应用类型、可见权限和系统默认卡，展示近 24 小时的系统图片回执、未关联通知附件与入库时差。默认卡不参与收件号码推断。
+- 分开记录消息和通知的 SIM 字段名称与格式，仅报告白名单分类。支持完整编号与运营商匹配的更多标签格式。保留冲突、历史通知、同运营商等限制，没有独立依据时保持卡槽未定。
+- 不读取 Google 信息内部配置。沿用 v0.4.6 调试签名和 Android 权限，仅供已授权的专用测试手机覆盖安装。
 
 ## v0.4.6 RCS 图文漏采排查与补查
 

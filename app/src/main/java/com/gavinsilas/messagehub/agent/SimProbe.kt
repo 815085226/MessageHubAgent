@@ -1,10 +1,11 @@
 package com.gavinsilas.messagehub.agent
 
 import android.os.Bundle
+import org.json.JSONArray
 import org.json.JSONObject
 
-// Keep message extras distinct from the shared notification. Only numeric hints
-// leave the device. A label is one-based, while a slot index is zero-based.
+// Keep message extras distinct from the shared notification. Only existing numeric
+// hints and allowlisted field shapes leave the device. A label is one-based, while a slot index is zero-based.
 private val subKeys = listOf("android.telephony.extra.SUBSCRIPTION_INDEX", "subscription",
     "subscription_id", "subscriptionId", "sub_id", "subId", "android.subId")
 private val slotKeys = listOf("android.telephony.extra.SLOT_INDEX", "slot", "slotIndex",
@@ -12,7 +13,9 @@ private val slotKeys = listOf("android.telephony.extra.SLOT_INDEX", "slot", "slo
 private val labelKeys = listOf("android.subText", "simLabel", "simName", "sim_label")
 private val recipientKeys = listOf("recipient", "recipientAddress", "recipientNumber", "receivingNumber")
 private val labelPattern = Regex("""(?<![A-Za-z0-9])SIM[ _-]?([1-9]|[12][0-9]|3[0-2])(?![A-Za-z0-9])""", RegexOption.IGNORE_CASE)
-private val numberedCarrier = Regex("""(?:SIM[ _-]?)?([1-9]|[12][0-9]|3[0-2])\s*[:：]\s*(.+)""", RegexOption.IGNORE_CASE)
+private val numberedCarrier = Regex("""(?:SIM[ _-]?)?([1-9]|[12][0-9]|3[0-2])\s*[:：·•|]\s*(.+)""", RegexOption.IGNORE_CASE)
+private val suffixSim = Regex("""(.+?)\s*\(SIM[ _-]?([1-9]|[12][0-9]|3[0-2])\)""",RegexOption.IGNORE_CASE)
+private val directional = Regex("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 private val exactSim = Regex("""SIM[ _-]?([1-9]|[12][0-9]|3[0-2])""", RegexOption.IGNORE_CASE)
 private val phonePattern = Regex("""\+?[0-9]{7,15}""")
 
@@ -55,12 +58,18 @@ internal fun simClues(sims: () -> List<Sim>, get: (String) -> Any?): JSONObject 
     }
     // A bare carrier, a loose SIM mention or a number in message text is never a route.
     collect("numbered",labelKeys) { raw ->
-        val value = raw.replace(Regex("[\u200e\u200f\u2066-\u2069]"), "").trim()
-        val match = numberedCarrier.matchEntire(value) ?: exactSim.matchEntire(value)
-            ?: return@collect null
-        val slot = match.groupValues[1].toInt()-1
-        val carrier = match.groupValues.getOrNull(2)?.trim()
-        if (carrier == null || sims().any { it.slot==slot && it.carrier.trim().equals(carrier,true) }) slot
+        val value = raw.replace(directional, "").trim()
+        exactSim.matchEntire(value)?.let { return@collect it.groupValues[1].toInt()-1 }
+        val prefix = numberedCarrier.matchEntire(value)
+        val suffix = suffixSim.matchEntire(value)
+        if (prefix != null && suffix != null) return@collect -2
+        val (number,carrier) = when {
+            prefix != null -> prefix.groupValues[1] to prefix.groupValues[2].trim()
+            suffix != null -> suffix.groupValues[2] to suffix.groupValues[1].trim()
+            else -> return@collect null
+        }
+        val slot = number.toInt()-1
+        if (carrier.isNotBlank() && sims().any { it.slot==slot && it.carrier.trim().equals(carrier,true) }) slot
         else -2
     }
     collect("recipient",recipientKeys) { value ->
@@ -68,6 +77,40 @@ internal fun simClues(sims: () -> List<Sim>, get: (String) -> Any?): JSONObject 
         sims().singleOrNull { digits(it.number)==phone }?.slot?.takeIf { it in 0..31 }
     }
     return fields
+}
+
+// Extra aliases below are diagnostic only. No arbitrary Bundle key, label, phone or URI is copied.
+private val structureKeys = subKeys + slotKeys + labelKeys + recipientKeys + listOf(
+    "android.subscriptionId","sim_id","phoneId","simSlotId","simId","sim_slot_index","android.infoText")
+
+internal fun simStructure(sims: List<Sim>, get: (String) -> Any?): JSONObject {
+    val result = JSONObject()
+    for (key in structureKeys) {
+        val raw = get(key) ?: continue
+        val flags = JSONArray()
+        when (raw) {
+            is Int, is Long -> flags.put("integer")
+            is CharSequence -> {
+                val text = raw.toString()
+                val value = text.replace(directional,"").trim()
+                flags.put(when {
+                    value.isEmpty() -> "empty"
+                    value.all { it.isDigit() } -> "digits"
+                    exactSim.matches(value) -> "sim"
+                    suffixSim.matches(value) || numberedCarrier.matches(value) -> "numbered"
+                    labelPattern.containsMatchIn(value) -> "mentionsSim"
+                    sims.any { it.carrier.trim().equals(value,true) } -> "carrier"
+                    else -> "text"
+                })
+                if (directional.containsMatchIn(text)) flags.put("bidi")
+                if (value.any { it in ":：" }) flags.put("colon")
+                if (value.any { it in "·•|" }) flags.put("divider")
+            }
+            else -> flags.put("other")
+        }
+        result.put(key,flags)
+    }
+    return result
 }
 
 @Suppress("DEPRECATION")
@@ -82,7 +125,14 @@ internal fun simProbe(message: Bundle?, notification: Bundle, multi: Boolean, si
             JSONObject()
         }
     }
-    return result.put("message", read(message)).put("notification", read(notification))
+    result.put("message", read(message)).put("notification", read(notification))
+    // A vendor extra that cannot be unpacked must not suppress otherwise valid evidence.
+    val structure = runCatching {
+        val active = sims()
+        JSONObject().put("message",simStructure(active) { message?.get(it) })
+            .put("notification",simStructure(active) { notification.get(it) })
+    }.getOrNull()
+    return result.put("structure",structure)
 }
 
 // Only notification metadata with a single logical message can describe the whole pair.

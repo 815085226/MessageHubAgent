@@ -7,6 +7,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.provider.Telephony
 import androidx.core.net.toUri
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal fun timeReason(time: Long, epoch: Long, now: Long) = when {
@@ -79,18 +80,77 @@ internal fun scanSummary(from: Long, through: Long, raw: List<Sample>, rows: Lis
         val valid = row.parts.count { it.validMmsImage() }
         invalidPart+=row.parts.size-valid
         if ((row.fields["id"]?.toLongOrNull() ?: 0)<=0) badId++
-        else if (row.body.isBlank() && valid==0) empty++
+        else if (row.body.isBlank() && valid==0 && "partsUnavailable" !in row.fields && "otherMedia" !in row.fields) empty++
     }
     return JSONObject().put("start",from).put("end",through)
         .put("future",raw.count { it.time>through }).put("boundary",raw.count { it.time<from })
         .put("empty",empty).put("badId",badId).put("invalidPart",invalidPart)
 }
 
-internal fun Context.storageScan(from: Long, through: Long, raw: List<Sample>, rows: List<Sample>): JSONObject {
+// Only compare the current read-time mapping. Never infer an old SIM from its numeric sub ID.
+internal fun storageLines(rows: List<Sample>, sims: List<Sim>): JSONArray {
+    val lines = sims.filter { sim ->
+        sim.id in 0 until Int.MAX_VALUE && sim.slot in 0..31 &&
+            sims.count { it.slot == sim.slot || it.id == sim.id } == 1
+    }.sortedBy { it.slot }
+    val groups = rows.groupBy { row -> lines.singleOrNull { it.id == row.sub } }
+    val result = JSONArray()
+    for (sim in lines + listOf(null)) {
+        val samples = groups[sim].orEmpty()
+        if (sim == null && samples.isEmpty()) continue
+        val counts = samples.groupingBy { row ->
+            when {
+                "partsUnavailable" in row.fields -> "unavailable"
+                row.parts.any { it.validMmsImage() } -> "imageRows"
+                row.parts.isNotEmpty() || "otherMedia" in row.fields -> "other"
+                row.body.isNotBlank() -> "textOnly"
+                else -> "empty"
+            }
+        }.eachCount()
+        val line = JSONObject().put("slot",sim?.slot).put("sub",sim?.id).put("rows",samples.size)
+            .put("parts",samples.sumOf { row -> row.parts.count { it.validMmsImage() } })
+        for (key in listOf("unavailable","imageRows","other","textOnly","empty")) line.put(key,counts[key] ?: 0)
+        result.put(line)
+    }
+    return result
+}
+
+internal fun partCounts(rows: Map<Long,Sample>, index: Set<Pair<Long,Long>>): JSONObject {
+    val child = rows.flatMap { (mid,row) -> row.parts.filter { it.validMmsImage() }.map { mid to it.id } }.toSet()
+    val matched = index.filterTo(mutableSetOf()) { it.first in rows }
+    return JSONObject().put("checked",rows.size).put("imageParts",matched.size)
+        .put("onlyIndex",(matched-child).size).put("onlyInbox",(child-matched).size)
+}
+
+// A single bounded metadata query for the newest authorised inbox rows. IDs stay local.
+private fun Context.partIndex(samples: List<Sample>): JSONObject? {
+    val rows = samples.take(100).mapNotNull { row ->
+        row.fields["id"]?.toLongOrNull()?.takeIf { it > 0 }?.let { it to row }
+    }.toMap()
+    if (rows.isEmpty()) return partCounts(rows,emptySet())
+    val index = mutableSetOf<Pair<Long,Long>>()
+    val cursor = contentResolver.query("content://mms/part".toUri(),arrayOf("mid","_id","ct"),
+        "mid IN (" + rows.keys.joinToString(",") { "?" } + ")",rows.keys.map { it.toString() }.toTypedArray(),null)
+        ?: return null
+    cursor.use { c ->
+        while (c.moveToNext()) {
+            val mid = c.getLong(0)
+            if (mid !in rows) return null
+            val part = ImagePart(c.getLong(1),c.getString(2).orEmpty(),0)
+            if (part.validMmsImage()) index.add(mid to part.id)
+        }
+    }
+    return partCounts(rows,index)
+}
+
+internal fun Context.storageScan(from: Long, through: Long, raw: List<Sample>, rows: List<Sample>,
+                                 sims: List<Sim>): JSONObject {
     val summary = scanSummary(from,through,raw,rows)
     val ids = rows.mapNotNull { it.fields["id"]?.toLongOrNull() }.toSet()
     val totals = runCatching { providerCounts(from,through,ids) }.getOrNull()
-    return summary.put("provider",totals)
+    val profile = JSONObject().put("byLine",storageLines(rows,sims))
+        .put("index",runCatching { partIndex(rows) }.getOrNull())
+    return summary.put("provider",totals).put("profile",profile)
 }
 
 internal fun imageAuthority(authority: String?) = when {

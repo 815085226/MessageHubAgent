@@ -202,7 +202,7 @@ class Agent(val context: Context) {
 
     private fun syncErrors() = syncError(prefs.getString("smsError",""),prefs.getString("autoError",""))
 
-    private fun heartbeat(foreground: Boolean, simCount: Int, receive: Boolean,
+    private fun heartbeat(foreground: Boolean, sims: List<Sim>, receive: Boolean,
                           receipt: ((JSONObject) -> JSONObject)? = null): JSONObject {
         val seq = prefs.getLong("seq", 0) + 1
         if (!prefs.edit().putLong("seq", seq).commit()) throw IOException("无法保存上报序号")
@@ -217,7 +217,7 @@ class Agent(val context: Context) {
             .put("lastRichSync",prefs.getLong("lastRichSync",0)).put("autoError",syncErrors())
             .put("smsSync",sms.mode).put("lastSmsSync",prefs.getLong("smsThrough",0))
             .put("sms",context.allowed(READ_SMS) && context.allowed(RECEIVE_SMS)).put("notifications",access)
-            .put("listener",db.listening.value && access).put("recording",false).put("sims",simCount)
+            .put("listener",db.listening.value && access).put("recording",false).put("sims",sims.size)
             .put("previews",db.previewBytes()).put("cleared",prefs.getLong("cleared",0))
             .put("synced",prefs.getLong("synced",0)).put("error",prefs.getString("error",""))
         if (config.optBoolean("healthV1")) {
@@ -229,7 +229,7 @@ class Agent(val context: Context) {
             beat.put("images",images.snapshot())
             beat.put("bytes",beat.getLong("bytes")+noticeCache.bytes())
         }
-        beat.put("capture",rich.capture().put("google",context.googleHealth()))
+        beat.put("capture",rich.capture().put("google",context.googleHealth(sims)))
         beat.put("refreshMode", when {
             !management.active -> "off"
             receive -> "ready"
@@ -249,8 +249,8 @@ class Agent(val context: Context) {
                 null
             }
             // A v0.4.5 server still supports management requests and receipts.
-            val v45 = if (stripNoticeDetails(beat)) compatibleBeat() else null
-            v45 ?: run {
+            val v46 = if (stripStorageDetails(beat)) compatibleBeat() else null
+            v46 ?: (if (stripNoticeDetails(beat)) compatibleBeat() else null) ?: run {
                 beat.remove("refreshMode")
                 beat.remove("receipt")
                 compatibleBeat()
@@ -297,7 +297,7 @@ class Agent(val context: Context) {
             val sims = radio.orEmpty()
             if (sms.active && radio != null) journal.remember(radio,System.currentTimeMillis())
             // Fetch policy before sending any payload. Report the actual cursors after both scans.
-            val first = heartbeat(foreground,sims.size,receive=true)
+            val first = heartbeat(foreground,sims,receive=true)
             var seen = first.getLong("seen")
             val request = requestedRefresh(first, management.active)
             if (!enabled || (prompted && request == null)) return false
@@ -322,7 +322,7 @@ class Agent(val context: Context) {
                         task.receipt(result)
                     }
                 }
-                seen = heartbeat(foreground,sims.size,receive=false,receipt=receipt).getLong("seen")
+                seen = heartbeat(foreground,sims,receive=false,receipt=receipt).getLong("seen")
                 if (request != null && management.active) prefs.edit {
                     putString("lastRefresh", request.kind.title + " · " + syncTime(seen))
                 }

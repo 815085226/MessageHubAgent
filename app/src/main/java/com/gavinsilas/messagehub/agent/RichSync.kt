@@ -59,6 +59,17 @@ internal fun postObservations(items: JSONArray, post: (String) -> JSONObject): J
         post(payload.toString())
     } catch (e: SyncHttpError) {
         if (e.code != 422) throw e
+        var stripped = false
+        for (i in 0 until items.length()) {
+            if (items.getJSONObject(i).optJSONObject("simProbe")?.remove("structure") != null) stripped = true
+        }
+        if (stripped) {
+            try {
+                return post(payload.toString())
+            } catch (old: SyncHttpError) {
+                if (old.code != 422) throw old
+            }
+        }
         var changed = false
         for (i in 0 until items.length()) {
             if (items.getJSONObject(i).remove("simProbe") != null) changed = true
@@ -282,7 +293,7 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
         try {
             val raw=agent.context.readMms(since=from)
             val rows=raw.filter { it.time in from..through }
-            val scan=agent.context.storageScan(from,through,raw,rows)
+            val scan=agent.context.storageScan(from,through,raw,rows,sims)
             if (epoch!=start) return false
             agent.images.scan(rows.size,rows.sumOf { it.parts.size },scan)
             for (s in rows.asReversed()) {
