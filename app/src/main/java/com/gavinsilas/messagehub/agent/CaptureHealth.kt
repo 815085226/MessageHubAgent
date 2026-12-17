@@ -84,6 +84,25 @@ internal fun appendRecent(previous: String?, item: JSONObject, limit: Int): Stri
     return rows.put(item).toString()
 }
 
+// New counters live only in capture.recent.detail, never in cumulative structure.
+internal fun stripNoticeDetails(beat: JSONObject): Boolean {
+    val capture = beat.optJSONObject("capture") ?: return false
+    var changed = capture.remove("followUp") != null
+    val recent = capture.optJSONArray("recent") ?: return changed
+    val known = setOf("tel", "seconds", "noTime", "before", "aheadSmall", "aheadLarge",
+        "stale", "nativeMedia", "nonMillis", "olderDay", "olderRecent")
+    for (index in 0 until recent.length()) {
+        val detail = recent.getJSONObject(index).optJSONObject("detail") ?: continue
+        for (key in detail.keys().asSequence().toList()) {
+            if (key !in known) {
+                detail.remove(key)
+                changed = true
+            }
+        }
+    }
+    return changed
+}
+
 internal fun nextEpoch(state: String, owner: String, before: Long, now: Long): Long = when {
     keepEpoch(state, owner) && before > 0 -> before
     state == "active" || state == "changed" -> now

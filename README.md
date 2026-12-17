@@ -1,12 +1,19 @@
-# Message Hub Agent 0.4.5
+# Message Hub Agent 0.4.6
 
-版本码 21，沿用原调试签名。
+版本码 22，沿用原调试签名。
 
-[下载真机测试包 MessageHub-Agent-v0.4.5.apk](https://github.com/815085226/MessageHubAgent/releases/download/v0.4.5/MessageHub-Agent-v0.4.5.apk)
+[下载真机测试包 MessageHub-Agent-v0.4.6.apk](https://github.com/815085226/MessageHubAgent/releases/download/v0.4.6/MessageHub-Agent-v0.4.6.apk)
 
-SHA-256 `b78cc737e39777ab8ecdb72a1e8669cdba50fb87e09f752a7402f4ca306ea3cb`
+SHA-256 `8aaaed02c735f6058abda143e9af7b1ac652e24832c6b75272cac2a2b7413022`
 
 Android 8.0 及以上。供已授权的测试手机使用。APK 内置服务域名，不包含共享令牌、管理员凭据和私钥。
+
+## v0.4.6 RCS 图文漏采排查与补查
+
+- 纠正把空值当作回复历史的判断。保留真实回复、异常字段、摘要与混合历史的过滤。非标准类别的单条图文需要明确号码标题、直接回复操作和图片证据，排除常驻和服务类通知。
+- 对部分过滤和缺图情况，约 12 秒后复查仍然可见的近期 Google 信息通知，每批最多 8 条。沿用已有授权和图片策略，重新检查系统收件箱。已消失的消息或未公开的附件可能无法补回。
+- 后台 RCS 诊断对比显示图片线索、回复历史字段状态、延迟补查及入队结果。诊断只增加结构计数和时间，不上传被过滤的正文、号码或 URI。提醒用于排查，实际送达及图片以收件箱和文件回执为准。
+- 沿用 v0.4.5 调试签名，无新增 Android 权限。仅供已授权的专用测试手机覆盖安装。
 
 ## v0.4.5 指定设备同步与自检
 

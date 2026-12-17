@@ -3,6 +3,7 @@ package com.gavinsilas.messagehub.agent
 import com.gavinsilas.messagehub.agent.NoticeSignal.*
 import org.junit.Assert.*
 import org.junit.Test
+import org.json.JSONObject
 
 class NotificationShapeTest {
     private val trace = NoticeTrace()
@@ -10,6 +11,97 @@ class NotificationShapeTest {
                        expanded: String = "", lines: List<String> = emptyList(),
                        reply: Boolean = false, prior: Boolean = false) =
         singleNoticeText(category,title,body,expanded,lines,reply,prior,trace)
+
+    private fun detail(t: NoticeTrace) = t.event(100, 0, false).getJSONObject("detail")
+
+    @Test fun missingAndNullHistoryAreNotReplies() {
+        assertFalse(blocksReplyHistory(false, null, trace))
+        assertFalse(blocksReplyHistory(true, null, trace))
+        assertFalse(blocksReplyHistory(true, emptyArray<CharSequence>(), trace))
+        assertEquals("Caption", single(body="Caption", prior=blocksReplyHistory(true, null, trace)))
+        assertEquals(2,detail(trace).getInt("nullHistory"))
+        assertEquals(1,detail(trace).getInt("emptyHistory"))
+        assertEquals(0,trace[history])
+    }
+
+    @Test fun actualAndMalformedRepliesStillBlockFallback() {
+        for (value in listOf(arrayOf("outgoing"), arrayOf<CharSequence>(""), 22, "outgoing", arrayOf(1))) {
+            val blocked = blocksReplyHistory(true, value, trace)
+            assertTrue(blocked)
+            assertNull(single(body="Caption",prior=blocked))
+        }
+        assertEquals(2,detail(trace).getInt("filledHistory"))
+        assertEquals(3,detail(trace).getInt("invalidHistory"))
+        assertFalse(detail(trace).toString().contains("outgoing"))
+    }
+
+    @Test fun otherCategoryRequiresDirectImageAndSender() {
+        fun incoming(title: String = "+62 800-000-000", label: String = "Gambar", reply: Boolean = true,
+                     picture: Boolean = false, ongoing: Boolean = false, category: String = "social",
+                     groupOrHistory: Boolean = false, expanded: String = "") =
+            singleNoticeText(category,title,label,expanded,emptyList(),reply,groupOrHistory,trace,picture,ongoing)
+        assertEquals("Gambar",incoming())
+        assertEquals("Caption",incoming(label="Caption",picture=true))
+        assertNull(incoming(title="",label="Checking messages",expanded="Checking messages"))
+        assertNull(incoming(title="Service"))
+        assertNull(incoming(reply=false))
+        assertNull(incoming(label="Caption"))
+        assertNull(incoming(groupOrHistory=true,picture=true))
+        assertNull(incoming(ongoing=true))
+        assertNull(incoming(category="service"))
+        assertNull(incoming(category="status"))
+        assertNull(incoming(expanded="different"))
+        assertEquals(2,detail(trace).getInt("otherImage"))
+    }
+
+    @Test fun followUpBoundariesAndAlreadyProcessedPosts() {
+        val window = NoticeFollowUp(10_000,11_000)
+        assertFalse(window.eligible("a",9_999,23_000))
+        assertFalse(window.eligible("a",23_001,23_000))
+        assertTrue(window.eligible("a",10_999,23_000))
+        window.accepted("a",10_999)
+        assertFalse(window.eligible("a",10_999,23_000))
+        assertTrue(window.eligible("a",20_000,23_000))
+        assertTrue(window.eligible("b",10_999,23_000))
+        assertFalse(window.eligible("a",20_000,20_001+RECHECK_MS))
+        assertFalse(NoticeFollowUp(100,11_000).eligible("a",8_999,23_000))
+    }
+
+    @Test fun filteredCallbackAndMissingPictureGetOneMoreChance() {
+        trace.mark(categoryOther)
+        trace.mark(history)
+        assertTrue(needsFollowUp(trace))
+        trace.mark(accepted)
+        assertFalse(needsFollowUp(trace))
+        trace.mark(hint)
+        assertTrue(needsFollowUp(trace))
+        trace.mark(attachment)
+        assertFalse(needsFollowUp(trace))
+    }
+
+    @Test fun originalPilotShapeDoesNotBecomeAnIncomingMessageByRemovingHistory() {
+        val prior = blocksReplyHistory(true,null,trace)
+        trace.mark(categoryOther)
+        assertNull(single("other","","text","text",prior=prior))
+        assertEquals(1,trace[blockedCategory])
+        assertTrue(needsFollowUp(trace))
+        assertEquals(0,trace[accepted])
+    }
+
+    @Test fun priorServerRetryKeepsDeviceReceiptAndLegacyTrace() {
+        trace.note("entryImage")
+        trace.note("nullHistory")
+        trace.note("tel")
+        val capture = JSONObject().put("recent",org.json.JSONArray().put(trace.event(100,0,false)))
+            .put("followUp",JSONObject().put("at",101).put("found",1))
+        val beat = JSONObject().put("capture",capture).put("refreshMode","report").put("receipt",JSONObject())
+        assertTrue(stripNoticeDetails(beat))
+        assertFalse(stripNoticeDetails(beat))
+        assertTrue(beat.has("receipt"))
+        assertFalse(capture.has("followUp"))
+        assertEquals(1,detail(trace).length())
+        assertEquals(1,detail(trace).getInt("tel"))
+    }
 
     @Test fun singleMessageAlternates() {
         assertEquals("Gambar",single(lines=listOf("Gambar")))

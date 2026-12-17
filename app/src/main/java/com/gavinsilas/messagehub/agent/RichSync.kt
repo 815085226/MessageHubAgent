@@ -128,7 +128,7 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
             if (!keep) {
                 remove("richOwner"); remove("richStart"); remove("mmsThrough"); remove("mmsSeen")
                 remove("autoError"); remove("lastRichSync"); remove("pendingImages")
-                remove("noticeRecent"); remove("noticeRecheck")
+                remove("noticeRecent"); remove("noticeRecheck"); remove("noticeFollowUp")
             }
             if (active) {
                 putString("richOwner", asset)
@@ -150,10 +150,10 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
         prefs.edit { putString("noticeRecent", appendRecent(prefs.getString("noticeRecent", null), row, 24)) }
     }
 
-    @Synchronized internal fun rechecked(epoch: Long, at: Long, found: Int) {
+    @Synchronized internal fun rechecked(epoch: Long, at: Long, found: Int, delayed: Boolean = false) {
         if (epoch <= 0 || epoch != start) return
         val scan = JSONObject().put("at", at).put("found", found)
-        prefs.edit { putString("noticeRecheck", scan.toString()) }
+        prefs.edit { putString(if (delayed) "noticeFollowUp" else "noticeRecheck", scan.toString()) }
     }
 
     @Synchronized internal fun capture(): JSONObject = JSONObject()
@@ -161,6 +161,7 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
         .put("history", JSONArray(prefs.getString("richHistory", "[]")))
         .put("recent", JSONArray(prefs.getString("noticeRecent", "[]")))
         .put("recheck", prefs.getString("noticeRecheck", null)?.let { JSONObject(it) })
+        .put("followUp", prefs.getString("noticeFollowUp", null)?.let { JSONObject(it) })
 
     @Synchronized fun enqueue(epoch: Long, entries: List<JSONObject>): Int {
         if (epoch<=0 || epoch!=start) return 0

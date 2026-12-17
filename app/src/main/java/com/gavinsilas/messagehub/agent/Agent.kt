@@ -248,9 +248,13 @@ class Agent(val context: Context) {
                 if (old.code!=422) throw old
                 null
             }
-            beat.remove("refreshMode")
-            beat.remove("receipt")
-            compatibleBeat() ?: run {
+            // A v0.4.5 server still supports management requests and receipts.
+            val v45 = if (stripNoticeDetails(beat)) compatibleBeat() else null
+            v45 ?: run {
+                beat.remove("refreshMode")
+                beat.remove("receipt")
+                compatibleBeat()
+            } ?: run {
                 beat.remove("capture")
                 compatibleBeat()
             } ?: run {

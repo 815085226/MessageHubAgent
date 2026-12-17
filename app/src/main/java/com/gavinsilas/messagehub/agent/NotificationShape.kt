@@ -42,27 +42,66 @@ internal class NoticeTrace {
 internal fun emptyStructure(at: Long) = JSONObject().put("since",at)
     .put("totals",JSONObject()).put("last",JSONObject()).put("at",0)
 
+// Only a null value or an empty CharSequence[] can be ignored. Never read reply text.
+internal fun blocksReplyHistory(present: Boolean, value: Any?, trace: NoticeTrace): Boolean {
+    if (!present) return false
+    val state = when {
+        value == null -> "nullHistory"
+        value !is Array<*> || !value.isArrayOf<CharSequence>() -> "invalidHistory"
+        value.isEmpty() -> "emptyHistory"
+        else -> "filledHistory"
+    }
+    trace.note(state)
+    return state == "invalidHistory" || state == "filledHistory"
+}
+
+internal fun numericTitle(title: String?) =
+    title.orEmpty().filterNot { it in " ()-" }.matches(Regex("[+]?[0-9]{6,15}"))
+
+// Keep service/status notices out even if their text happens to be an image label.
+private val backgroundCategories = setOf("service", "status", "progress", "sys", "err", "transport", "promo", "call")
+
 // A notification that has no category needs both a reply action and a numeric sender.
 // Never substitute the conversation title for the author of a style message.
 internal fun singleNoticeText(category: String?, title: String?, text: String, expanded: String,
                               lines: List<String>, replyAction: Boolean, hasHistory: Boolean,
-                              trace: NoticeTrace): String? {
+                              trace: NoticeTrace, picture: Boolean = false, ongoing: Boolean = false): String? {
     fun reject(reason: NoticeSignal): String? { trace.mark(reason); return null }
     if (hasHistory || lines.size > 1) return reject(history)
     val missing = category.isNullOrBlank()
-    if (missing) {
-        val number = title.orEmpty().filterNot { it in " ()-" }
-        val numeric = number.matches(Regex("[+]?[0-9]{6,15}"))
+    val other = !missing && category != "msg"
+    if (missing || other) {
+        val numeric = numericTitle(title)
         if (!replyAction) trace.mark(noReplyAction)
         if (!numeric) trace.mark(nonNumeric)
-        if (!replyAction || !numeric) return reject(blockedCategory)
-    } else if (category!="msg") return reject(blockedCategory)
+        if (!replyAction || !numeric || ongoing || category in backgroundCategories) return reject(blockedCategory)
+    }
     val line = lines.singleOrNull().orEmpty()
     if (text.isNotBlank() && expanded.isNotBlank() && text.trim()!=expanded.trim() &&
-        (missing || lines.isNotEmpty())) return reject(conflict)
+        (missing || other || lines.isNotEmpty())) return reject(conflict)
     val body = text.ifBlank { expanded.ifBlank { line } }
     if (line.isNotBlank() && line.trim()!=body.trim()) return reject(conflict)
+    if (other) {
+        if (!picture && !isImageHint(body)) return reject(blockedCategory)
+        trace.note("otherImage")
+    }
     return body
+}
+
+// A missed callback can be followed by a usable posted message. Do not replay the
+// same successfully handled post, or reuse any notification from before consent.
+internal class NoticeFollowUp(val epoch: Long, private val triggered: Long) {
+    private val handled = mutableMapOf<String, Long>()
+    fun accepted(key: String, post: Long) { handled[key] = post }
+    fun eligible(key: String, post: Long, now: Long) =
+        recentPost(post, epoch, now) && post >= triggered - 2_000 && handled[key] != post
+}
+
+internal fun needsFollowUp(trace: NoticeTrace): Boolean {
+    if (trace[attachment] > 0 || trace[preview] > 0) return false
+    if (trace[accepted] > 0) return trace[hint] > 0 || trace[rawUri] > 0 || trace[picture] > 0 || trace[pictureIcon] > 0
+    return trace[summary] > 0 || trace[blockedCategory] > 0 || trace[history] > 0 ||
+        trace[noSender] > 0 || trace[exception] > 0 || trace[unreadable] > 0
 }
 
 internal fun eligibleNoticeImage(scheme: String?, type: String?, body: String, trace: NoticeTrace): Boolean {

@@ -6,12 +6,18 @@ import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 
 class MessageListener : NotificationListenerService() {
     private val db by lazy { Diagnostics.get(this) }
     private val agent by lazy { Agent.get(this) }
+
+    // Accessed only from Diagnostics' serial executor. One delayed scan per burst.
+    private var followUp: NoticeFollowUp? = null
+    private val timer = Handler(Looper.getMainLooper())
 
     override fun onListenerConnected() {
         db.listening.value = true
@@ -34,6 +40,37 @@ class MessageListener : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         db.listening.value = false
+        timer.removeCallbacksAndMessages(null)
+        db.dispatch { followUp = null }
+    }
+
+    private fun scheduleFollowUp(epoch: Long, at: Long) {
+        if (followUp?.epoch == epoch || !db.listening.value) return
+        val window = NoticeFollowUp(epoch, at)
+        followUp = window
+        timer.postDelayed({
+            db.dispatch {
+                if (followUp !== window) return@dispatch
+                followUp = null
+                val rich = agent.rich
+                if (epoch != rich.start || !db.listening.value) return@dispatch
+                val now = System.currentTimeMillis()
+                val notices = runCatching {
+                    requireNotNull(activeNotifications).filter {
+                        acceptsNotification(it.packageName) &&
+                            it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 &&
+                            window.eligible(it.key, it.postTime, now)
+                    }.sortedByDescending { it.postTime }.take(8)
+                }.getOrNull()
+                rich.rechecked(epoch, now, notices?.size ?: -1, delayed = true)
+                notices?.forEach {
+                    val trace = NoticeTrace().apply { note("delayed") }
+                    process(it, epoch, now, true, trace)
+                }
+                // A zero-result recheck still needs a provider scan and updated diagnostics.
+                if (epoch == rich.start) agent.sms.wake()
+            }
+        }, 12_000L)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
@@ -78,6 +115,10 @@ class MessageListener : NotificationListenerService() {
             agent.sms.wake()
         }
         rich.record(epoch, at, trace, count, recheck)
+        if (!recheck && rich.start == epoch) {
+            if (needsFollowUp(trace)) scheduleFollowUp(epoch, at)
+            else if (trace[NoticeSignal.accepted] > 0) followUp?.accepted(sbn.key, sbn.postTime)
+        }
     }
 
     private data class Entry(val time: Long, val sender: String?, val body: String,
@@ -99,7 +140,7 @@ class MessageListener : NotificationListenerService() {
                 Entry(it.timestamp,author(it.person?.name,it.person?.uri,self),it.text?.toString().orEmpty(),it.dataUri,it.dataMimeType,it.extras,self)
             }
         }.onFailure { trace.mark(NoticeSignal.badStyle) }.getOrDefault(emptyList())
-        if (compat.isNotEmpty() && compat.none { it.uri == null && (it.body.isBlank() || isImageHint(it.body)) })
+        if (compat.isNotEmpty() && compat.none { it.uri == null })
             return compat
         if (Build.VERSION.SDK_INT >= 30) {
             val native = runCatching {
@@ -165,16 +206,29 @@ class MessageListener : NotificationListenerService() {
         if (!big && (e.containsKey(Notification.EXTRA_PICTURE) ||
                 (Build.VERSION.SDK_INT>=31 && e.containsKey(Notification.EXTRA_PICTURE_ICON))))
             trace.mark(NoticeSignal.pictureEmpty)
+        val reply = n.actions.orEmpty().any { action ->
+            action.remoteInputs?.any { n.category.isNullOrEmpty() || it.allowFreeFormInput } == true
+        }
+        val background = n.flags and (Notification.FLAG_FOREGROUND_SERVICE or Notification.FLAG_ONGOING_EVENT) != 0
+        if (background) trace.note("ongoing")
+        if (numericTitle(title)) trace.note("numberTitle")
+        if (reply) trace.note("replyAction")
+        if (isImageHint(body) || isImageHint(expanded) || lines.any(::isImageHint)) trace.note("imageLabel")
+        val replies = blocksReplyHistory(e.containsKey(Notification.EXTRA_REMOTE_INPUT_HISTORY),
+            e.get(Notification.EXTRA_REMOTE_INPUT_HISTORY), trace)
+        val style = e.containsKey(Notification.EXTRA_MESSAGES)
+        val messages = if (style) styleEntries(n,trace) else emptyList()
+        // Only structure counts before filtering. No URI is opened and no text is retained.
+        for (entry in messages) {
+            if (entry.uri != null) trace.note("entryUri")
+            if (entry.type?.startsWith("image/", true) == true) trace.note("entryImage")
+        }
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) {
             trace.mark(NoticeSignal.summary)
             return rejected("summary")
         }
-        val style = e.containsKey(Notification.EXTRA_MESSAGES)
-        val messages = if (style) styleEntries(n,trace) else emptyList()
         val entries = messages.ifEmpty {
             val multi = n.number>1
-            val replies = e.containsKey(Notification.EXTRA_REMOTE_INPUT_HISTORY) &&
-                e.getCharSequenceArray(Notification.EXTRA_REMOTE_INPUT_HISTORY)?.isNotEmpty() != false
             val group = Build.VERSION.SDK_INT>=28 && e.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION)
             val unparsed = style && !e.getParcelableArray(Notification.EXTRA_MESSAGES).isNullOrEmpty()
             if (multi) trace.mark(NoticeSignal.multiple)
@@ -182,7 +236,7 @@ class MessageListener : NotificationListenerService() {
             if (group) trace.mark(NoticeSignal.groupChat)
             if (unparsed) trace.mark(NoticeSignal.unparsed)
             val line = singleNoticeText(n.category,title,body,expanded,lines,
-                n.actions.orEmpty().any { !it.remoteInputs.isNullOrEmpty() },multi || replies || group || unparsed,trace)
+                reply, multi || replies || group || unparsed, trace, big, background)
                 ?: return rejected("unsupported")
             listOf(Entry(n.`when`,title,line))
         }
@@ -219,7 +273,7 @@ class MessageListener : NotificationListenerService() {
                 probe.put("route",noticeRoute(probe,scope,sims))
                 item.put("simProbe",probe)
             }
-            if (item!=null && messages.isEmpty() && (style || n.category==null || body.isBlank() || lines.isNotEmpty()))
+            if (item!=null && messages.isEmpty() && (style || n.category!=Notification.CATEGORY_MESSAGE || body.isBlank() || lines.isNotEmpty()))
                 trace.mark(NoticeSignal.fallback)
             item
         }
