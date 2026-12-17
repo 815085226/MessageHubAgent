@@ -11,8 +11,8 @@ android {
         applicationId = "com.gavinsilas.messagehub.agent"
         minSdk = 26
         targetSdk = 36
-        versionCode = 23
-        versionName = "0.4.7"
+        versionCode = 24
+        versionName = "0.4.8"
     }
 
     buildFeatures {

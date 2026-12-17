@@ -1,12 +1,17 @@
-# Message Hub Agent 0.4.7
+# Message Hub Agent 0.4.8
 
-版本码 23，沿用原调试签名。
+版本码 24，沿用原调试签名。
 
-[下载真机测试包 MessageHub-Agent-v0.4.7.apk](https://github.com/815085226/MessageHubAgent/releases/download/v0.4.7/MessageHub-Agent-v0.4.7.apk)
+[下载真机测试包 MessageHub-Agent-v0.4.8.apk](https://github.com/815085226/MessageHubAgent/releases/download/v0.4.8/MessageHub-Agent-v0.4.8.apk)
 
-SHA-256 `7b59fd2c4db01a30f375275feaf3c42278aaea5179df73aa9b8b90af09558068`
+SHA-256 `f48c69de6a55939345169986e777510bb107a04570c5176e4dc48c0aab657d4d`
 
 Android 8.0 及以上。供已授权的测试手机使用。APK 内置服务域名，不包含共享令牌、管理员凭据和私钥。
+
+## v0.4.8 系统 MMS 协议诊断
+
+- 按现有授权和同步回看范围补充系统 MMS 的消息类型、内容类型分类、版本、获取状态、大小和发送时间。消息 ID、事务 ID、下载地址只记录是否存在。
+- 不增加权限。可选字段查询失败时继续同步。后台诊断页比较同图候选，重复通知或重复发送均可能匹配。系统存储字段与图片摘要不能单独确认传输协议，收件箱保留原有 RCS 展示。
 
 ## v0.4.7 系统 MMS 存储与双卡通知诊断
 

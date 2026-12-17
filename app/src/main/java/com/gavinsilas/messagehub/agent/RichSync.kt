@@ -61,6 +61,7 @@ internal fun postObservations(items: JSONArray, post: (String) -> JSONObject): J
         if (e.code != 422) throw e
         var stripped = false
         for (i in 0 until items.length()) {
+            if (items.getJSONObject(i).remove("mmsProbe") != null) stripped = true
             if (items.getJSONObject(i).optJSONObject("simProbe")?.remove("structure") != null) stripped = true
         }
         if (stripped) {
@@ -296,10 +297,12 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
             val scan=agent.context.storageScan(from,through,raw,rows,sims)
             if (epoch!=start) return false
             agent.images.scan(rows.size,rows.sumOf { it.parts.size },scan)
+            val protocols=agent.context.protocolRows(rows)
             for (s in rows.asReversed()) {
                 if (retry) break
                 if (epoch!=start) return false
                 val item=mmsEntry(s,sims,epoch,through) ?: continue
+                protocols[item.getLong("key") to s.time]?.let { item.put("mmsProbe",it) }
                 val hash=sha(item.toString().toByteArray())
                 if (hash !in seen) {
                     try {
