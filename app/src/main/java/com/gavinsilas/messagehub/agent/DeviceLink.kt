@@ -151,6 +151,7 @@ fun DeviceLink(agent: Agent, authorize: () -> Unit, change: () -> Unit) {
             else -> "已开启"
         }
         Text("后台管理$management · 通知诊断$diagnostic", style = MaterialTheme.typography.bodySmall)
+        if (BuildConfig.STORAGE_TEST) Text("TEST · 定向存储诊断随后台通知诊断开关启停。仅回传近 7 天授权范围的系统彩信结构、创建应用、订阅和图片通知变化，不额外发送正文、地址或文件。",style=MaterialTheme.typography.bodySmall)
         TextButton(onClick = { advanced = !advanced }) {
             Text(if (advanced) "收起高级设置" else "高级设置")
         }

@@ -35,6 +35,7 @@ internal class RemoteDiagnostic(private val agent: Agent) {
     fun allow(value: Boolean) {
         agent.prefs.edit { putBoolean("remoteNoticeTest",value) }
         if (!value) stopTest()
+        if (value && BuildConfig.STORAGE_TEST) agent.storageTest.start()
         start()
     }
 

@@ -56,6 +56,7 @@ internal class Management(private val agent: Agent) {
 
     @Synchronized fun start() {
         if (active) agent.remoteDiagnostic.start()
+        if (BuildConfig.STORAGE_TEST && active) agent.storageTest.start()
         if (!active || !agent.config.optBoolean("refreshV1") || watcher?.isActive == true) return
         watcher = CoroutineScope(Dispatchers.IO).launch {
             while (isActive && active && agent.config.optBoolean("refreshV1")) {

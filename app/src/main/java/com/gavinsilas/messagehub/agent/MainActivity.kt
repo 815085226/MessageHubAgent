@@ -125,7 +125,7 @@ class MainActivity : ComponentActivity() {
                 verticalAlignment = Alignment.CenterVertically) {
                 Text("Message Hub", color = Color.White, fontWeight = FontWeight.Bold,
                     fontSize = 21.sp, modifier = Modifier.weight(1f))
-                Text("v${BuildConfig.VERSION_NAME}",color = Mint)
+                Text((if (BuildConfig.STORAGE_TEST) "TEST " else "") + "v${BuildConfig.VERSION_NAME}",color = Mint)
             }
             Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {

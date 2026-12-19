@@ -152,6 +152,10 @@ class MessageListener : NotificationListenerService() {
                 signal=signal, media=trace.testHit && media.isNotEmpty(), callback=!recheck, hit=!recheck && trace.testHit, check=recheck && trace.testHit)
         }
         rich.record(epoch, at, trace, count, recheck)
+        if (BuildConfig.STORAGE_TEST && !recheck && epoch == rich.start) {
+            // Never wait on a provider query, network I/O or diagnostic state on this executor.
+            agent.storageTest.notifyImage(at, trace)
+        }
         if (!recheck && rich.start == epoch) {
             if (needsFollowUp(trace)) scheduleFollowUp(epoch, at)
             else if (trace[NoticeSignal.accepted] > 0) followUp?.accepted(sbn.key, sbn.postTime)
@@ -321,6 +325,12 @@ class MessageListener : NotificationListenerService() {
             if (item!=null) {
                 val probe=simProbe(part.extras,e,entries.size>1) { sims }
                 probe.put("selfSlot",selfSlot(part.self) { sims })
+                if (BuildConfig.STORAGE_TEST) {
+                    item.optJSONObject("attachmentProbe")?.optString("source")?.let { origin ->
+                        trace.storageOrigin = if (trace.storageOrigin == null || trace.storageOrigin == origin)
+                            origin else "multiple"
+                    }
+                }
                 probe.put("attachment",item.remove("attachmentProbe"))
                 probe.put("route",noticeRoute(probe,scope,sims))
                 item.put("simProbe",probe)

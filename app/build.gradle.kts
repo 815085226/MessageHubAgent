@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
 }
 
+// Legacy updaters require a numeric versionName and the existing package/signature.
+val storageTest = providers.gradleProperty("storageTest").orNull == "true"
+
 android {
     namespace = "com.gavinsilas.messagehub.agent"
     compileSdk = 36
@@ -11,8 +14,10 @@ android {
         applicationId = "com.gavinsilas.messagehub.agent"
         minSdk = 26
         targetSdk = 36
-        versionCode = 31
-        versionName = "0.4.14"
+        versionCode = if (storageTest) 32 else 31
+        versionName = if (storageTest) "0.4.15" else "0.4.14"
+        buildConfigField("boolean", "STORAGE_TEST", storageTest.toString())
+        manifestPlaceholders["agentLabel"] = if (storageTest) "Message Hub Agent TEST" else "@string/app_name"
     }
 
     buildFeatures {

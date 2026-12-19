@@ -44,6 +44,7 @@ class Agent(val context: Context) {
     val paired get() = config.has("asset") && !prefs.getBoolean("revoked", false)
     val enabled get() = prefs.getBoolean("enabled", false)
     internal val remoteDiagnostic by lazy { RemoteDiagnostic(this) }
+    internal val storageTest by lazy { StorageTest(this) }
     internal val management by lazy { Management(this) }
     val sms by lazy { SmsSync(this) }
     val images by lazy { ImageStats(this) }
@@ -146,7 +147,8 @@ class Agent(val context: Context) {
             if (!enabled || !paired) throw IOException("paused")
             if (policy.optBoolean("wifi") && !wifi()) throw IOException("wifi")
         }
-        val diagnostic = action == DIAGNOSTIC_ACTION
+        val diagnostic = action == DIAGNOSTIC_ACTION || action == STORAGE_ACTION
+        if (action == STORAGE_ACTION && !storageTest.enabled) throw IOException("paused")
         if (diagnostic && (!management.active || (policy.optBoolean("wifi") && !wifi()))) throw IOException("paused")
         val host = if (diagnostic) "sms.gavinsilas.top" else REPORT_HOST
         val path = "/api/agent/$action"
