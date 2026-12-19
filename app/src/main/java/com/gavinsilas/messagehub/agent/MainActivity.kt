@@ -70,19 +70,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun fileSettings() {
-        if (Build.VERSION.SDK_INT < 30) return
-        val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-            "package:$packageName".toUri())
-        try {
-            startActivity(intent)
-        } catch (_: ActivityNotFoundException) {
-            openSettings(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-        } catch (_: SecurityException) {
-            Toast.makeText(this, "请在系统设置中打开所有文件访问权限", Toast.LENGTH_LONG).show()
-        }
-    }
-
     private fun openSettings(action: String) {
         val intent = Intent(action)
         if (action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS) intent.data = "package:$packageName".toUri()
@@ -159,16 +146,6 @@ class MainActivity : ComponentActivity() {
                     CheckRow("通知监听", notificationAccess && connected, "已连接",
                         if (notificationAccess) "等待连接" else "未授权")
                     CheckRow("短信与卡槽", smsReady, "已授权", "权限不足")
-                    if (Build.VERSION.SDK_INT >= 30) {
-                        val files = remember(refresh) { android.os.Environment.isExternalStorageManager() }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("所有文件访问（可选）", Modifier.weight(1f))
-                            TextButton(onClick = { fileSettings() }) {
-                                Text(if (files) "已授权 · 管理" else "未授权 · 去授权")
-                            }
-                        }
-                        Hint("允许读写共享存储中的文件。通知诊断无需此权限，本版不会扫描或上传共享目录。")
-                    }
                     if (!ready || expanded) {
                         HorizontalDivider()
                         Permission("卡槽与订阅", READ_PHONE_STATE in permissions) { request.launch(arrayOf(READ_PHONE_STATE)) }
