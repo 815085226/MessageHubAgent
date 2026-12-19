@@ -28,6 +28,10 @@ private fun qr(code: String): Bitmap {
 @Composable
 fun Monitor(agent: Agent, online: Boolean, radioPermission: Boolean, refresh: Int) {
     if (!online || !agent.enabled) return
+    DisposableEffect(agent) {
+        agent.dashboardVisible = true
+        onDispose { agent.dashboardVisible = false }
+    }
     var signal by remember { mutableIntStateOf(0) }
     LaunchedEffect(agent) { agent.reconnect.collect { signal++ } }
     DisposableEffect(radioPermission) {
@@ -56,7 +60,7 @@ fun Monitor(agent: Agent, online: Boolean, radioPermission: Boolean, refresh: In
             delay(when {
                 !agent.paired -> 10000L
                 agent.policy.optBoolean("rack") -> 60000L
-                else -> 900000L
+                else -> break // The process-wide timer handles ordinary paired devices.
             })
         }
     }

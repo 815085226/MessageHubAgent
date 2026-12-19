@@ -8,6 +8,13 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.SystemClock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.core.app.NotificationManagerCompat
@@ -79,8 +86,36 @@ class Agent(val context: Context) {
         }
     }
 
+    // One process-wide clock. WorkManager remains the fallback if the process goes away.
+    @Volatile internal var dashboardVisible = false
+    @Volatile private var lastFullStart = SystemClock.elapsedRealtime()
+    private var ticker: Job? = null
+
+    // Pausing on the UI thread must not wait behind a network sync.
+    private val tickerLock = Any()
+    private fun updateTicker() = synchronized(tickerLock) {
+        if (!enabled) {
+            ticker?.cancel()
+            ticker = null
+            return
+        }
+        if (ticker?.isActive == true) return
+        ticker = CoroutineScope(Dispatchers.IO).launch {
+            while (isActive && enabled) {
+                delay(nextSyncDelay(lastFullStart, SystemClock.elapsedRealtime()))
+                if (!isActive || !enabled) break
+                if (!paired || connectivity?.activeNetwork == null) {
+                    delay(30_000)
+                    continue
+                }
+                if (sync(dashboardVisible, scheduled = true)) enqueueRecovery(30)
+            }
+        }
+    }
+
     init {
         runCatching { connectivity?.registerDefaultNetworkCallback(callback) }
+        updateTicker()
     }
 
     internal fun enqueueRecovery(delay: Long = 0, unmetered: Boolean = false) {
@@ -170,6 +205,7 @@ class Agent(val context: Context) {
             }
         }
         sms.boundary(); rich.boundary()
+        updateTicker()
         // Explicit consent may have just expanded from SMS to include MMS.
         watchInbox(ExistingWorkPolicy.REPLACE)
         val work = WorkManager.getInstance(context)
@@ -289,8 +325,12 @@ class Agent(val context: Context) {
     }
 
     // Return whether WorkManager should retry this round after a transient failure.
-    @Synchronized fun sync(foreground: Boolean, prompted: Boolean = false): Boolean {
+    @Synchronized fun sync(foreground: Boolean, prompted: Boolean = false, scheduled: Boolean = false): Boolean {
         if (!enabled || (prompted && !management.active)) return false
+        // Check under the sync lock. Never throttle message wakes, manual actions or requests.
+        val now = SystemClock.elapsedRealtime()
+        if (scheduled && nextSyncDelay(lastFullStart, now) > 0) return false
+        if (!prompted) lastFullStart = now
         var retry = false
         try {
             if (!paired && !register()) {
@@ -307,6 +347,7 @@ class Agent(val context: Context) {
             val request = requestedRefresh(first, management.active)
             if (!enabled || (prompted && request == null)) return false
             val scan = shouldScan(prompted, request?.kind)
+            if (prompted && scan) lastFullStart = now
             val connected = request?.kind == RefreshKind.check && checkServer() == Probe.OK
             if (!enabled || (prompted && !management.active)) return false
             if (scan || request?.kind == RefreshKind.inspect) flushRadio()
@@ -344,7 +385,7 @@ class Agent(val context: Context) {
                 else -> e.syncReason("同步失败 · 检查网络和系统时间")
             }
         }
-        if (retry && (foreground || prompted)) enqueueRecovery(30)
+        if (retry && !scheduled && (foreground || prompted)) enqueueRecovery(30)
         return enabled && retry
     }
 
