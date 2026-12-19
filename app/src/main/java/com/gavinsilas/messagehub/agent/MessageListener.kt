@@ -117,13 +117,26 @@ class MessageListener : NotificationListenerService() {
             agent.sms.wake()
         }
         if (linkTest.result.value != null) {
-            val reason = when {
-                trace[NoticeSignal.exception]>0 -> "处理异常"
-                trace[NoticeSignal.summary]>0 -> "已过滤 · 分组摘要"
-                trace[NoticeSignal.blockedCategory]>0 -> "已过滤 · 通知类别或回复操作不符合"
-                trace[NoticeSignal.history]>0 -> "已过滤 · 历史或多条内容"
-                trace[NoticeSignal.conflict]>0 -> "已过滤 · 内容冲突"
-                else -> trace.testReason.ifEmpty { "可见字段命中，未提取到目标条目" }
+            val signal = when {
+                !trace.testHit -> null
+                trace[NoticeSignal.exception]>0 -> DiagnosticCount.error
+                trace[NoticeSignal.summary]>0 -> DiagnosticCount.summary
+                trace[NoticeSignal.blockedCategory]>0 -> DiagnosticCount.category
+                trace[NoticeSignal.history]>0 -> DiagnosticCount.history
+                trace[NoticeSignal.conflict]>0 -> DiagnosticCount.conflict
+                else -> trace.testCount
+            }
+            val reason = when (signal) {
+                DiagnosticCount.error -> "处理异常"
+                DiagnosticCount.summary -> "已过滤 · 分组摘要"
+                DiagnosticCount.category -> "已过滤 · 通知类别或回复操作不符合"
+                DiagnosticCount.history -> "已过滤 · 历史或多条内容"
+                DiagnosticCount.conflict -> "已过滤 · 内容冲突"
+                DiagnosticCount.stale -> "已过滤 · 超出补查窗口"
+                DiagnosticCount.parsed -> "目标条目通过解析"
+                DiagnosticCount.sender -> "已过滤 · 缺少发送人"
+                DiagnosticCount.timing -> "已过滤 · 时间超出范围"
+                else -> "可见字段命中，未提取到目标条目"
             }
             val source = if (recheck) "补查" else "通知"
             val media = if (trace[NoticeSignal.rawUri]>0 || trace[NoticeSignal.picture]>0 ||
@@ -136,7 +149,7 @@ class MessageListener : NotificationListenerService() {
                 else -> "未命中 · 其他通知"
             }
             linkTest.event(at, detail,
-                callback=!recheck, hit=!recheck && trace.testHit, check=recheck && trace.testHit)
+                signal=signal, media=trace.testHit && media.isNotEmpty(), callback=!recheck, hit=!recheck && trace.testHit, check=recheck && trace.testHit)
         }
         rich.record(epoch, at, trace, count, recheck)
         if (!recheck && rich.start == epoch) {
@@ -290,17 +303,19 @@ class MessageListener : NotificationListenerService() {
             }
             timeReason(time,epoch,now)?.let { trace.note(it) }
             if (recheck && time < now - RECHECK_MS) {
-                if (trace.testHit && linkTest.matches(part.body,now)) trace.testReason = "已过滤 · 超出补查窗口"
+                if (trace.testHit && linkTest.matches(part.body,now)) {
+                    trace.testCount = DiagnosticCount.stale
+                }
                 trace.note("stale")
                 return@mapIndexedNotNull null
             }
             val item = extract(sbn,part.copy(time=time),epoch,now,big,index==previewAt,trace)
             if (trace.testHit && linkTest.matches(part.body,now)) {
-                trace.testReason = when {
-                    item != null -> "目标条目通过解析"
-                    part.sender.isNullOrBlank() -> "已过滤 · 缺少发送人"
-                    time !in epoch..now -> "已过滤 · 时间超出范围"
-                    else -> "目标条目未通过解析"
+                trace.testCount = when {
+                    item != null -> DiagnosticCount.parsed
+                    part.sender.isNullOrBlank() -> DiagnosticCount.sender
+                    time !in epoch..now -> DiagnosticCount.timing
+                    else -> DiagnosticCount.parse
                 }
             }
             if (item!=null) {

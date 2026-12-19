@@ -51,10 +51,11 @@ internal class Management(private val agent: Agent) {
 
     fun allow(value: Boolean) {
         prefs.edit { putBoolean("allowRefresh", value) }
-        if (value) start()
+        if (value) start() else agent.remoteDiagnostic.stopTest()
     }
 
     @Synchronized fun start() {
+        if (active) agent.remoteDiagnostic.start()
         if (!active || !agent.config.optBoolean("refreshV1") || watcher?.isActive == true) return
         watcher = CoroutineScope(Dispatchers.IO).launch {
             while (isActive && active && agent.config.optBoolean("refreshV1")) {

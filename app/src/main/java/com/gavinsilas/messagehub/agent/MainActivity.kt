@@ -243,6 +243,7 @@ private fun LinkTestPanel(ready: Boolean) {
     if (!ready) Hint("请先连接通知监听并开启图文同步。")
     val r = result
     if (r == null) {
+        Hint("后台任务自动接收。下面的输入框仅用于本机手动测试。")
         val code = testCode(input)
         OutlinedTextField(input, { input = it.take(256) }, Modifier.fillMaxWidth(),
             label = { Text("ln.run 短链或唯一短码（区分大小写）") }, singleLine = true,
@@ -253,6 +254,7 @@ private fun LinkTestPanel(ready: Boolean) {
         }) { Text("开始测试") }
         return
     }
+    if (r.remoteId != null) Hint("后台下发 · 仅回传诊断计数，无需输入短链")
     var now by remember(r.start) { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(r.end) {
         while (now < r.end) {

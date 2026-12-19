@@ -18,7 +18,7 @@ internal enum class NoticeSignal {
 internal class NoticeTrace {
     // Local test only. Excluded from event() and record().
     var testHit = false
-    var testReason = ""
+    var testCount = DiagnosticCount.parse
     private val counts = mutableMapOf<NoticeSignal, Int>()
     fun mark(signal: NoticeSignal) { counts[signal] = (counts[signal] ?: 0) + 1 }
     private val detail = JSONObject()

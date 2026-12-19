@@ -187,7 +187,8 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
             if (inserted) added++
             val now = System.currentTimeMillis()
             if (linkTest.matches(item.optString("body"),now)) {
-                linkTest.event(now,if (inserted) "目标通知已入队" else "目标通知未新增 · 可能重复")
+                linkTest.event(now,if (inserted) "目标通知已入队" else "目标通知未新增 · 可能重复",
+                    signal=if (inserted) DiagnosticCount.queued else DiagnosticCount.duplicate)
             }
         }
         if (added > 0) changes.value++
@@ -210,7 +211,8 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
             val item = items.getJSONObject(i)
             if (linkTest.matches(item.optString("body"),now)) {
                 val source = if (item.optString("kind")=="mms") "系统 MMS" else "通知"
-                linkTest.event(now,"$source · 服务器已确认目标正文")
+                linkTest.event(now,"$source · 服务器已确认目标正文",
+                    signal=if (item.optString("kind")=="mms") DiagnosticCount.mmsAck else DiagnosticCount.noticeAck)
             }
         }
         return accepted to result
@@ -320,7 +322,8 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
                 val hash=sha(item.toString().toByteArray())
                 if (hash !in seen) {
                     val now = System.currentTimeMillis()
-                    if (linkTest.matches(s.body,now)) linkTest.event(now,"系统 MMS 命中 · 图片部件 ${s.parts.size} 个")
+                    if (linkTest.matches(s.body,now)) linkTest.event(now,"系统 MMS 命中 · 图片部件 ${s.parts.size} 个",
+                        signal=DiagnosticCount.mms,mmsImage=s.parts.isNotEmpty())
                     try {
                         val (ids,receipt)=send(epoch,JSONArray().put(item))
                         val event=ids.single()

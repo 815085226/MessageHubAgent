@@ -148,6 +148,13 @@ fun DeviceLink(agent: Agent, authorize: () -> Unit, change: () -> Unit) {
         }
         Text("仅在已授权范围内同步、刷新自检和 SIM、检查连接或检查更新。保持连接会使用少量流量，关闭后仍按原计划自动同步。",
             style = MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("允许后台通知诊断", Modifier.weight(1f))
+            Switch(checked=agent.remoteDiagnostic.allowed, enabled=agent.management.allowed,
+                onCheckedChange={ agent.remoteDiagnostic.allow(it); change() })
+        }
+        Text("管理员可对指定 ln.run 短码发起最多 15 分钟的测试。仅回传状态、命中次数、附件线索和过滤原因等计数，保留在后台历史中。可在下方停止，不上传诊断日志或额外正文。",
+            style=MaterialTheme.typography.bodySmall)
         agent.prefs.getString("lastRefresh", null)?.let {
             Text("上次管理请求 · $it", style = MaterialTheme.typography.bodySmall)
         }
