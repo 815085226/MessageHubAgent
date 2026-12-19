@@ -139,22 +139,35 @@ fun DeviceLink(agent: Agent, authorize: () -> Unit, change: () -> Unit) {
         if (details) Text("换卡后在后台重新核验。原机重装前请先确认无待传任务。",style = MaterialTheme.typography.bodySmall)
     }
     if (agent.enabled && agent.paired) {
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text("允许管理员请求同步和自检", Modifier.weight(1f))
-            Switch(checked = agent.management.allowed, onCheckedChange = {
-                agent.management.allow(it)
-                change()
-            })
+        var advanced by remember { mutableStateOf(false) }
+        val management = if (agent.management.allowed) "已开启" else "已关闭"
+        val diagnostic = when {
+            !agent.remoteDiagnostic.allowed -> "已关闭"
+            !agent.management.allowed || agent.rich.start <= 0 -> "已暂停"
+            else -> "已开启"
         }
-        Text("仅在已授权范围内同步、刷新自检和 SIM、检查连接或检查更新。保持连接会使用少量流量，关闭后仍按原计划自动同步。",
-            style = MaterialTheme.typography.bodySmall)
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text("允许后台通知诊断", Modifier.weight(1f))
-            Switch(checked=agent.remoteDiagnostic.allowed, enabled=agent.management.allowed,
-                onCheckedChange={ agent.remoteDiagnostic.allow(it); change() })
+        Text("后台管理$management · 通知诊断$diagnostic", style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { advanced = !advanced }) {
+            Text(if (advanced) "收起高级设置" else "高级设置")
         }
-        Text("已启用管理和图文同步时默认开启，可随时关闭。管理员可对指定 ln.run 短码发起最多 15 分钟的测试。仅回传状态、命中次数、附件线索和过滤原因等计数，保留在后台历史中。可在下方停止，不上传诊断日志或额外正文。",
-            style=MaterialTheme.typography.bodySmall)
+        if (advanced) {
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text("允许管理员请求同步和自检", Modifier.weight(1f))
+                Switch(checked = agent.management.allowed, onCheckedChange = {
+                    agent.management.allow(it)
+                    change()
+                })
+            }
+            Text("仅在已授权范围内同步、刷新自检和 SIM、检查连接或检查更新。保持连接会使用少量流量，关闭后仍按原计划自动同步。",
+                style = MaterialTheme.typography.bodySmall)
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text("允许后台通知诊断", Modifier.weight(1f))
+                Switch(checked=agent.remoteDiagnostic.allowed, enabled=agent.management.allowed,
+                    onCheckedChange={ agent.remoteDiagnostic.allow(it); change() })
+            }
+            Text("已启用管理和图文同步时默认开启，可随时关闭。管理员可对指定 ln.run 短码发起最多 15 分钟的测试。仅回传状态、命中次数、附件线索和过滤原因等计数，保留在后台历史中。可在下方停止，不上传诊断日志或额外正文。",
+                style=MaterialTheme.typography.bodySmall)
+        }
         agent.prefs.getString("lastRefresh", null)?.let {
             Text("上次管理请求 · $it", style = MaterialTheme.typography.bodySmall)
         }

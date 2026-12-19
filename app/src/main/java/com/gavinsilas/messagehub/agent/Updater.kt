@@ -73,7 +73,7 @@ internal data class Upgrade(val id: String, val version: String, val code: Int, 
 
 internal object Updater {
     @Volatile var confirmation: Intent? = null
-    fun allowed(a: Agent) = a.prefs.getBoolean("updates",false)
+    fun allowed(a: Agent) = a.prefs.getBoolean("updates",true)
     fun permission(a: Agent) = runCatching { a.context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
     fun report(a: Agent): JSONObject {
         val p = a.prefs
@@ -247,13 +247,20 @@ internal fun UpdatePanel(a: Agent) {
         }
     }
     Text("应用更新 · v${BuildConfig.VERSION_NAME} · $status")
-    Text("开启后按管理员任务从 GitHub 下载同签名新版，下载失败时切换到自有备用站（可能使用移动数据），系统允许时自动安装。",style=MaterialTheme.typography.bodySmall)
-    OutlinedButton(onClick={
-        enabled = !enabled
-        a.prefs.edit { putBoolean("updates",enabled) }
-        if (!enabled) runCatching { Updater.schedule(a) }
-        if (a.enabled) WorkManager.getInstance(context).enqueue(OneTimeWorkRequestBuilder<AgentWorker>().build())
-    }) { Text(if (enabled) "关闭自动更新" else "开启自动更新") }
+    var advanced by remember { mutableStateOf(false) }
+    TextButton(onClick = { advanced = !advanced }) {
+        val mode = if (enabled) "已开启" else "已关闭"
+        Text("自动更新$mode · " + if (advanced) "收起设置" else "更新设置")
+    }
+    if (advanced) {
+        Text("开启后按管理员任务从 GitHub 下载同签名新版，下载失败时切换到自有备用站（可能使用移动数据），系统允许时自动安装。",style=MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick={
+            enabled = !enabled
+            a.prefs.edit { putBoolean("updates",enabled) }
+            if (!enabled) runCatching { Updater.schedule(a) }
+            if (a.enabled) WorkManager.getInstance(context).enqueue(OneTimeWorkRequestBuilder<AgentWorker>().build())
+        }) { Text(if (enabled) "关闭自动更新" else "开启自动更新") }
+    }
     if (enabled && !Updater.permission(a)) OutlinedButton(onClick={
         runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,"package:${context.packageName}".toUri())) }
             .onFailure { status = "请在系统设置中允许安装未知应用" }
