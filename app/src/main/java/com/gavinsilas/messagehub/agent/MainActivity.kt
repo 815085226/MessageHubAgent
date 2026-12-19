@@ -70,6 +70,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun fileSettings() {
+        if (Build.VERSION.SDK_INT < 30) return
+        val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            "package:$packageName".toUri())
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            openSettings(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+        } catch (_: SecurityException) {
+            Toast.makeText(this, "请在系统设置中打开所有文件访问权限", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun openSettings(action: String) {
         val intent = Intent(action)
         if (action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS) intent.data = "package:$packageName".toUri()
@@ -146,6 +159,16 @@ class MainActivity : ComponentActivity() {
                     CheckRow("通知监听", notificationAccess && connected, "已连接",
                         if (notificationAccess) "等待连接" else "未授权")
                     CheckRow("短信与卡槽", smsReady, "已授权", "权限不足")
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        val files = remember(refresh) { android.os.Environment.isExternalStorageManager() }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("所有文件访问（可选）", Modifier.weight(1f))
+                            TextButton(onClick = { fileSettings() }) {
+                                Text(if (files) "已授权 · 管理" else "未授权 · 去授权")
+                            }
+                        }
+                        Hint("允许读写共享存储中的文件。通知诊断无需此权限，本版不会扫描或上传共享目录。")
+                    }
                     if (!ready || expanded) {
                         HorizontalDivider()
                         Permission("卡槽与订阅", READ_PHONE_STATE in permissions) { request.launch(arrayOf(READ_PHONE_STATE)) }
@@ -190,7 +213,10 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                if (agent.paired) Panel { UpdatePanel(agent) }
+                if (agent.paired) {
+                    Panel { LinkTestPanel(connected && notificationAccess && agent.rich.start > 0) }
+                    Panel { UpdatePanel(agent) }
+                }
             }
         }
     }
@@ -229,4 +255,44 @@ private fun Permission(label: String, granted: Boolean, open: () -> Unit) {
         if (granted) Text("已授权", color = Accent, modifier = Modifier.padding(vertical = 6.dp))
         else TextButton(onClick = open) { Text("未授权 · 去授权", color = Color(0xFFAA4026)) }
     }
+}
+
+@Composable
+private fun LinkTestPanel(ready: Boolean) {
+    Heading("通知采集诊断")
+    val result by linkTest.result.collectAsState()
+    var input by remember { mutableStateOf("") }
+    Hint("仅在本机比对 Google 信息通知和系统 MMS。测试 15 分钟，不额外保存正文、号码或图片。进程结束后结果清空。")
+    if (!ready) Hint("请先连接通知监听并开启图文同步。")
+    val r = result
+    if (r == null) {
+        val code = testCode(input)
+        OutlinedTextField(input, { input = it.take(256) }, Modifier.fillMaxWidth(),
+            label = { Text("ln.run 短链或唯一短码（区分大小写）") }, singleLine = true,
+            isError = input.isNotEmpty() && code == null)
+        Button(enabled = ready && code != null, onClick = {
+            code?.let { linkTest.start(it,System.currentTimeMillis()) }
+            input = ""
+        }) { Text("开始测试") }
+        return
+    }
+    var now by remember(r.start) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(r.end) {
+        while (now < r.end) {
+            kotlinx.coroutines.delay(1000)
+            now = System.currentTimeMillis()
+        }
+        if (linkTest.result.value?.start == r.start) linkTest.stop(now)
+    }
+    val seconds = (r.end - now + 999) / 1000
+    Text(if (seconds > 0) "测试中 · 剩余 ${seconds/60} 分 ${seconds%60} 秒" else "测试已结束")
+    Text("Google 信息回调 ${r.callbacks} 次 · 命中 ${r.hits} 次 · 补查命中 ${r.checks} 次")
+    if (r.gaps > 0) Hint("监听曾断开，可能漏掉通知。")
+    if (r.hits == 0 && r.checks == 0) Hint(if (r.callbacks == 0)
+        "尚未观察到 Google 信息回调。" else "收到过通知，但可见内容未命中短码。可能是其他通知或内容被隐藏。")
+    Row {
+        if (seconds > 0) TextButton(onClick = { now = System.currentTimeMillis(); linkTest.stop(now) }) { Text("停止测试") }
+        TextButton(onClick = { linkTest.clear() }) { Text("清空并重测") }
+    }
+    r.log.forEach { Hint(it) }
 }

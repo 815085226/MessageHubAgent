@@ -183,7 +183,12 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
             val values=ContentValues().apply {
                 put("k",item.getString("key")+item.optString("media")); put("epoch",epoch); put("payload",item.toString())
             }
-            if (writableDatabase.insertWithOnConflict("pending",null,values,SQLiteDatabase.CONFLICT_IGNORE)!=-1L) added++
+            val inserted = writableDatabase.insertWithOnConflict("pending",null,values,SQLiteDatabase.CONFLICT_IGNORE)!=-1L
+            if (inserted) added++
+            val now = System.currentTimeMillis()
+            if (linkTest.matches(item.optString("body"),now)) {
+                linkTest.event(now,if (inserted) "目标通知已入队" else "目标通知未新增 · 可能重复")
+            }
         }
         if (added > 0) changes.value++
         agent.sms.wake()
@@ -199,7 +204,16 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
             if (epoch!=start) throw IOException("paused")
             agent.post("observations",payload)
         }
-        return acceptedEvents(items,result) to result
+        val accepted = acceptedEvents(items,result)
+        val now = System.currentTimeMillis()
+        if (linkTest.result.value != null) for (i in 0 until items.length()) {
+            val item = items.getJSONObject(i)
+            if (linkTest.matches(item.optString("body"),now)) {
+                val source = if (item.optString("kind")=="mms") "系统 MMS" else "通知"
+                linkTest.event(now,"$source · 服务器已确认目标正文")
+            }
+        }
+        return accepted to result
     }
 
     private fun flush(epoch: Long, failed: (Exception,String) -> Unit) {
@@ -305,6 +319,8 @@ class RichSync(private val agent: Agent) : SQLiteOpenHelper(agent.context,"obser
                 protocols[item.getLong("key") to s.time]?.let { item.put("mmsProbe",it) }
                 val hash=sha(item.toString().toByteArray())
                 if (hash !in seen) {
+                    val now = System.currentTimeMillis()
+                    if (linkTest.matches(s.body,now)) linkTest.event(now,"系统 MMS 命中 · 图片部件 ${s.parts.size} 个")
                     try {
                         val (ids,receipt)=send(epoch,JSONArray().put(item))
                         val event=ids.single()

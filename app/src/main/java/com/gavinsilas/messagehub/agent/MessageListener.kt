@@ -20,6 +20,7 @@ class MessageListener : NotificationListenerService() {
     private val timer = Handler(Looper.getMainLooper())
 
     override fun onListenerConnected() {
+        linkTest.event(System.currentTimeMillis(),"监听连接")
         db.listening.value = true
         val rich = agent.rich
         val epoch = rich.start
@@ -39,6 +40,7 @@ class MessageListener : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
+        linkTest.event(System.currentTimeMillis(),"监听断开",gap=true)
         db.listening.value = false
         timer.removeCallbacksAndMessages(null)
         db.dispatch { followUp = null }
@@ -113,6 +115,28 @@ class MessageListener : NotificationListenerService() {
             trace.mark(NoticeSignal.exception)
             agent.images.add("errors")
             agent.sms.wake()
+        }
+        if (linkTest.result.value != null) {
+            val reason = when {
+                trace[NoticeSignal.exception]>0 -> "处理异常"
+                trace[NoticeSignal.summary]>0 -> "已过滤 · 分组摘要"
+                trace[NoticeSignal.blockedCategory]>0 -> "已过滤 · 通知类别或回复操作不符合"
+                trace[NoticeSignal.history]>0 -> "已过滤 · 历史或多条内容"
+                trace[NoticeSignal.conflict]>0 -> "已过滤 · 内容冲突"
+                else -> trace.testReason.ifEmpty { "可见字段命中，未提取到目标条目" }
+            }
+            val source = if (recheck) "补查" else "通知"
+            val media = if (trace[NoticeSignal.rawUri]>0 || trace[NoticeSignal.picture]>0 ||
+                trace[NoticeSignal.pictureIcon]>0) " · 通知含附件线索" else ""
+            val detail = when {
+                trace.testHit -> "${source}命中 · $reason$media"
+                recheck -> ""
+                trace[NoticeSignal.summary]>0 -> "未命中 · 分组摘要"
+                trace[NoticeSignal.categoryMessage]>0 -> "未命中 · 消息通知$media"
+                else -> "未命中 · 其他通知"
+            }
+            linkTest.event(at, detail,
+                callback=!recheck, hit=!recheck && trace.testHit, check=recheck && trace.testHit)
         }
         rich.record(epoch, at, trace, count, recheck)
         if (!recheck && rich.start == epoch) {
@@ -218,6 +242,10 @@ class MessageListener : NotificationListenerService() {
             e.get(Notification.EXTRA_REMOTE_INPUT_HISTORY), trace)
         val style = e.containsKey(Notification.EXTRA_MESSAGES)
         val messages = if (style) styleEntries(n,trace) else emptyList()
+        if (linkTest.result.value != null) {
+            trace.testHit = sequenceOf(title,body,expanded).plus(lines).plus(messages.map { it.body })
+                .any { linkTest.matches(it,now) }
+        }
         // Only structure counts before filtering. No URI is opened and no text is retained.
         for (entry in messages) {
             if (entry.uri != null) trace.note("entryUri")
@@ -262,10 +290,19 @@ class MessageListener : NotificationListenerService() {
             }
             timeReason(time,epoch,now)?.let { trace.note(it) }
             if (recheck && time < now - RECHECK_MS) {
+                if (trace.testHit && linkTest.matches(part.body,now)) trace.testReason = "已过滤 · 超出补查窗口"
                 trace.note("stale")
                 return@mapIndexedNotNull null
             }
             val item = extract(sbn,part.copy(time=time),epoch,now,big,index==previewAt,trace)
+            if (trace.testHit && linkTest.matches(part.body,now)) {
+                trace.testReason = when {
+                    item != null -> "目标条目通过解析"
+                    part.sender.isNullOrBlank() -> "已过滤 · 缺少发送人"
+                    time !in epoch..now -> "已过滤 · 时间超出范围"
+                    else -> "目标条目未通过解析"
+                }
+            }
             if (item!=null) {
                 val probe=simProbe(part.extras,e,entries.size>1) { sims }
                 probe.put("selfSlot",selfSlot(part.self) { sims })
