@@ -153,7 +153,7 @@ fun DeviceLink(agent: Agent, authorize: () -> Unit, change: () -> Unit) {
             Switch(checked=agent.remoteDiagnostic.allowed, enabled=agent.management.allowed,
                 onCheckedChange={ agent.remoteDiagnostic.allow(it); change() })
         }
-        Text("管理员可对指定 ln.run 短码发起最多 15 分钟的测试。仅回传状态、命中次数、附件线索和过滤原因等计数，保留在后台历史中。可在下方停止，不上传诊断日志或额外正文。",
+        Text("已启用管理和图文同步时默认开启，可随时关闭。管理员可对指定 ln.run 短码发起最多 15 分钟的测试。仅回传状态、命中次数、附件线索和过滤原因等计数，保留在后台历史中。可在下方停止，不上传诊断日志或额外正文。",
             style=MaterialTheme.typography.bodySmall)
         agent.prefs.getString("lastRefresh", null)?.let {
             Text("上次管理请求 · $it", style = MaterialTheme.typography.bodySmall)

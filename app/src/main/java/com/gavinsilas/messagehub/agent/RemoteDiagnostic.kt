@@ -26,7 +26,8 @@ internal fun diagnosticBody(ready: String, id: String?, result: TestResult?, now
 }
 
 internal class RemoteDiagnostic(private val agent: Agent) {
-    val allowed get() = agent.prefs.getBoolean("remoteNoticeTest",false)
+    // Absence means default on. Never overwrite an explicit choice made on an earlier version.
+    val allowed get() = agent.prefs.getBoolean("remoteNoticeTest", true)
     private val active get() = agent.management.active && agent.rich.start > 0
     private var watcher: Job? = null
     private var current: String? = null
